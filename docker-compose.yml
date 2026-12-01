@@ -1,6 +1,7 @@
 # Small-business / shared deployment: the app + Ollama on one machine.
 #   docker compose up -d
 #   docker compose exec ollama ollama pull llama3.2:3b
+#   docker compose exec ollama ollama pull nomic-embed-text   # for document Q&A
 # Then open http://<this-pc's-ip>:8000 from any computer on the network.
 services:
   ollama:
@@ -22,6 +23,7 @@ services:
     environment:
       LLM_BASE_URL: http://ollama:11434/v1
       DEFAULT_MODEL: llama3.2:3b
+      EMBED_MODEL: nomic-embed-text
       AUTH_MODE: local            # require logins when shared on a network
       MAX_CONCURRENT_GENERATIONS: "2"
     volumes:

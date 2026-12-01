@@ -62,6 +62,22 @@ class LLMClient:
         except LLMError:
             return False
 
+    async def embed(self, model: str, texts: list[str]) -> list[list[float]]:
+        """Embedding vectors for `texts` via the OpenAI-compatible /embeddings API."""
+        try:
+            r = await self._client.post("/embeddings", json={"model": model, "input": texts})
+        except httpx.HTTPError as exc:
+            raise LLMError(f"Model server unreachable: {exc}") from exc
+        if r.status_code >= 400:
+            raise LLMError(
+                f"Embedding model {model!r} failed ({r.status_code}). "
+                f"Is it installed? Try: ollama pull {model}"
+            )
+        data = sorted(r.json().get("data", []), key=lambda d: d.get("index", 0))
+        if len(data) != len(texts):
+            raise LLMError("Embedding server returned the wrong number of vectors")
+        return [d["embedding"] for d in data]
+
     async def stream_chat(
         self, model: str, messages: list[dict], **options
     ) -> AsyncIterator[str]:

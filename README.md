@@ -23,6 +23,8 @@ without changing any code.
 ## Features
 
 - Chat UI with streaming responses, a model picker, a stop button and saved conversations
+- **Document Q&A:** upload PDF, Word, text, Markdown or CSV files and ask questions about them.
+  Answers cite their sources, and each citation opens the original file at the right PDF page.
 - Two modes: `AUTH_MODE=none` (personal PC, no login) or `AUTH_MODE=local` (user accounts)
 - Admin user management in the UI or on the command line
 - A generation queue (`MAX_CONCURRENT_GENERATIONS`) so several users don't overload one GPU/NPU
@@ -35,6 +37,10 @@ without changing any code.
 1. **Install a model runtime.** The easiest is [Ollama](https://ollama.com) (Windows, macOS, Linux):
    ```bash
    ollama pull llama3.2:3b
+   ```
+   For document Q&A, also install the embedding model:
+   ```bash
+   ollama pull nomic-embed-text
    ```
    Small models that run well on AI PCs: `llama3.2:3b`, `phi4-mini`, `qwen2.5:7b`, `gemma3:4b`, `mistral`.
    For more speed on specific hardware, see [Choosing a runtime](#choosing-a-runtime-for-your-ai-pc).
@@ -78,12 +84,42 @@ docker compose up -d
 docker compose exec ollama ollama pull llama3.2:3b
 ```
 ```bash
+docker compose exec ollama ollama pull nomic-embed-text
+```
+```bash
 docker compose exec app python -m app.cli create-user admin --admin
 ```
 
 > If you set `HOST=0.0.0.0` with `AUTH_MODE=none`, anyone on your network can use the app.
 > The app prints a warning when this happens. For access beyond your office LAN, put it behind
 > a VPN (Tailscale/WireGuard) or an HTTPS reverse proxy (Caddy). Don't expose port 8000 directly.
+
+## Document Q&A
+
+1. Click **Documents** in the sidebar (or drag files onto the window) and upload your files.
+   Admins can tick **Share with everyone** to build a company library, such as a handbook or price lists.
+   Other uploads are private to the user who uploaded them.
+2. Turn on **Use documents** above the chat and ask a question. The answer cites excerpts like
+   [1] and [2], and the chips under the answer link to the source file. Faded chips were retrieved
+   but not cited.
+
+How it works:
+
+- **Indexing:** text is extracted from each file (PDF pages, Word paragraphs, plain text) and split into
+  sections of about 1,000 characters. Sections never span PDF pages, so citations point to the right page.
+- **Search:** each question runs two searches and merges the results.
+  - Keyword search (SQLite FTS5) is best for names, product codes and exact phrases.
+  - Semantic search with a local embedding model (`EMBED_MODEL`) finds the same meaning in different
+    words, e.g. "vacation" matches "annual leave".
+- **Answering:** the top `RAG_TOP_K` sections go to the chat model with instructions to cite them and to say
+  so when the answer isn't in the documents. Follow-up questions also search with the previous question.
+- **Without an embedding model**, documents are still indexed for keyword search. The document list shows
+  *keyword search only*. Re-upload a file after installing the embedding model to add semantic search.
+  Do the same after changing `EMBED_MODEL`.
+
+Limits for now: scanned PDFs need OCR first (not built in), and old `.doc` files must be saved as `.docx`.
+Small models have short context windows, so keep `RAG_TOP_K × CHUNK_SIZE` modest. In Ollama, raise the
+window with the `num_ctx` model parameter if answers seem to ignore the excerpts.
 
 ## Choosing a runtime for your AI PC
 
@@ -108,7 +144,10 @@ All endpoints are under `/api`. When auth is on, send the session cookie or `Aut
 |---|---|---|
 | GET | `/api/health` | App status, whether the model server is reachable, and the queue length |
 | GET | `/api/models` | Models installed in the runtime |
-| POST | `/api/chat` | `{message, conversation_id?, model?, temperature?}`. Returns a Server-Sent Events stream of `meta`, `token`, then `done` or `error` events |
+| POST | `/api/chat` | `{message, conversation_id?, model?, temperature?, use_documents?, document_ids?}`. Returns a Server-Sent Events stream of `meta`, `sources` (when `use_documents` is set), `token`, then `done` or `error` events |
+| GET/POST | `/api/documents` | List documents, or upload one (multipart `file`, optional `shared`) |
+| DELETE | `/api/documents/{id}` | Delete a document (owner, or an admin) |
+| GET | `/api/documents/{id}/file` | Download or view the original file |
 | GET/DELETE | `/api/conversations[/{id}]` | List, read, or delete conversations |
 | GET/POST/DELETE | `/api/admin/users[/{id}]` | Manage users (admin only) |
 
@@ -127,13 +166,14 @@ pytest
 The tests use a fake model server, so they don't need a GPU or a downloaded model.
 
 Layout: `app/config.py` (settings), `app/llm.py` (model runtime client + queue), `app/db.py` (SQLite),
-`app/auth.py` (password hashing/tokens), `app/main.py` (routes), `app/cli.py` (admin CLI), `app/static/` (UI).
+`app/auth.py` (password hashing/tokens), `app/documents.py` (text extraction + chunking),
+`app/rag.py` (indexing + hybrid search), `app/main.py` (routes), `app/cli.py` (admin CLI), `app/static/` (UI).
 
 ## Roadmap
 
 These are the next steps toward small-business use, roughly in order of value:
 
-1. **Document Q&A (RAG):** upload PDFs and Word docs, embed them locally (e.g. `nomic-embed-text`), and answer questions with citations
+1. ~~Document Q&A~~ ✅. Possible follow-ups: OCR for scanned PDFs, a re-index button, and choosing which documents to search in the UI
 2. **Shared team workspaces** and per-team system prompts
 3. **Usage dashboard:** requests and tokens per user, plus queue wait times
 4. **Multiple inference nodes:** send requests to several AI PCs or a GPU box (LiteLLM can do this behind the same OpenAI API)

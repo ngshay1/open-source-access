@@ -32,6 +32,16 @@ class Settings:
     max_concurrent_generations: int
     queue_timeout_seconds: float
     system_prompt: str
+    # ---- document Q&A ----
+    embed_model: str = "nomic-embed-text"
+    rag_top_k: int = 5
+    chunk_size: int = 1000
+    chunk_overlap: int = 150
+    max_upload_mb: int = 25
+
+    @property
+    def upload_dir(self) -> Path:
+        return self.data_dir / "uploads"
 
     @property
     def db_path(self) -> Path:
@@ -63,4 +73,9 @@ def load_settings(env_file: str | None = ".env") -> Settings:
         system_prompt=e(
             "SYSTEM_PROMPT", "You are a helpful assistant running locally on this computer."
         ),
+        embed_model=e("EMBED_MODEL", "nomic-embed-text"),
+        rag_top_k=max(1, int(e("RAG_TOP_K", "5"))),
+        chunk_size=max(200, int(e("CHUNK_SIZE", "1000"))),
+        chunk_overlap=max(0, int(e("CHUNK_OVERLAP", "150"))),
+        max_upload_mb=max(1, int(e("MAX_UPLOAD_MB", "25"))),
     )

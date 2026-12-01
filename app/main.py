@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -16,7 +16,9 @@ from pydantic import BaseModel, Field
 from . import auth
 from .config import Settings, load_settings
 from .db import LOCAL_USER_ID, Database
+from .documents import SUPPORTED_EXTENSIONS
 from .llm import LLMClient, LLMError
+from .rag import DocumentIndex, build_context_prompt
 
 STATIC_DIR = Path(__file__).parent / "static"
 COOKIE = "osa_session"
@@ -38,6 +40,15 @@ class ChatBody(BaseModel):
     conversation_id: str | None = None
     model: str | None = None
     temperature: float | None = Field(default=None, ge=0, le=2)
+    # Document Q&A: search the user's (and shared) documents for this question.
+    use_documents: bool = False
+    # Optionally restrict the search to these documents.
+    document_ids: list[str] | None = None
+
+
+INLINE_TYPES = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8",
+                ".md": "text/plain; charset=utf-8", ".markdown": "text/plain; charset=utf-8",
+                ".csv": "text/plain; charset=utf-8"}
 
 
 def create_app(
@@ -52,14 +63,16 @@ def create_app(
         settings.queue_timeout_seconds,
         transport=transport,
     )
+    index = DocumentIndex(db, llm, settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        index.resume_pending()
         yield
         await llm.close()
 
     app = FastAPI(title="Open Source Access", lifespan=lifespan)
-    app.state.settings, app.state.db, app.state.llm = settings, db, llm
+    app.state.settings, app.state.db, app.state.llm, app.state.index = settings, db, llm, index
 
     # ---------- auth helpers ----------
     def current_user(request: Request) -> dict:
@@ -95,6 +108,8 @@ def create_app(
             "auth_mode": settings.auth_mode,
             "default_model": settings.default_model,
             "needs_setup": settings.auth_enabled and db.count_users() == 0,
+            "max_upload_mb": settings.max_upload_mb,
+            "document_types": sorted(SUPPORTED_EXTENSIONS),
         }
 
     @app.get("/api/health")
@@ -165,6 +180,8 @@ def create_app(
             raise HTTPException(400, "You can't delete yourself")
         if not db.get_user(user_id):
             raise HTTPException(404, "No such user")
+        for doc in db.owned_documents(user_id):
+            index.delete(doc)
         db.delete_user(user_id)
         return {"ok": True}
 
@@ -193,6 +210,79 @@ def create_app(
             raise HTTPException(404, "Conversation not found")
         return {"ok": True}
 
+    # ---------- documents ----------
+    def visible_document(doc_id: str, user: dict) -> dict:
+        doc = db.get_document(doc_id)
+        if not doc or (doc["user_id"] != user["id"] and not doc["shared"]):
+            raise HTTPException(404, "Document not found")
+        return doc
+
+    def public_doc(doc: dict, user: dict) -> dict:
+        out = {k: doc[k] for k in ("id", "filename", "size", "status", "note",
+                                   "chunk_count", "created_at")}
+        out["shared"] = bool(doc["shared"])
+        out["mine"] = doc["user_id"] == user["id"]
+        out["semantic"] = doc["embed_model"] is not None
+        return out
+
+    @app.get("/api/documents")
+    async def list_documents(user: dict = Depends(current_user)):
+        return [public_doc(d, user) for d in db.list_documents(user["id"])]
+
+    @app.post("/api/documents", status_code=201)
+    async def upload_document(
+        file: UploadFile = File(...),
+        shared: bool = Form(False),
+        user: dict = Depends(current_user),
+    ):
+        filename = Path(file.filename or "upload").name[:200] or "upload"
+        ext = Path(filename).suffix.lower()
+        if ext not in SUPPORTED_EXTENSIONS:
+            raise HTTPException(
+                415, f"Unsupported file type. Allowed: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
+            )
+        if shared and settings.auth_enabled and not user["is_admin"]:
+            raise HTTPException(403, "Only admins can share documents with everyone")
+        limit = settings.max_upload_mb * 1024 * 1024
+        data = await file.read(limit + 1)
+        if len(data) > limit:
+            raise HTTPException(413, f"File is larger than {settings.max_upload_mb} MB")
+        if not data:
+            raise HTTPException(422, "File is empty")
+        doc_id = db.create_document(
+            user["id"], filename, ext, len(data), shared and settings.auth_enabled
+        )
+        doc = db.get_document(doc_id)
+        index.file_path(doc).write_bytes(data)
+        index.schedule(doc_id)
+        return public_doc(doc, user)
+
+    @app.delete("/api/documents/{doc_id}")
+    async def delete_document(doc_id: str, user: dict = Depends(current_user)):
+        doc = visible_document(doc_id, user)
+        if doc["user_id"] != user["id"] and not user["is_admin"]:
+            raise HTTPException(403, "Only the owner or an admin can delete this document")
+        index.delete(doc)
+        return {"ok": True}
+
+    @app.get("/api/documents/{doc_id}/file")
+    async def document_file(doc_id: str, user: dict = Depends(current_user)):
+        doc = visible_document(doc_id, user)
+        path = index.file_path(doc)
+        if not path.is_file():
+            raise HTTPException(404, "File missing")
+        inline = doc["ext"] in INLINE_TYPES
+        return FileResponse(
+            path,
+            media_type=INLINE_TYPES.get(doc["ext"], "application/octet-stream"),
+            filename=doc["filename"],
+            content_disposition_type="inline" if inline else "attachment",
+            # Text is served as text/plain + nosniff so it can never run as HTML.
+            # (A CSP sandbox would also stop Chrome's built-in PDF viewer.)
+            headers={"X-Content-Type-Options": "nosniff"}
+            | ({} if doc["ext"] == ".pdf" else {"Content-Security-Policy": "sandbox"}),
+        )
+
     # ---------- chat (streams Server-Sent Events) ----------
     @app.post("/api/chat")
     async def chat(body: ChatBody, user: dict = Depends(current_user)):
@@ -208,8 +298,30 @@ def create_app(
             cid, history = db.create_conversation(user["id"], title, model), []
 
         db.add_message(cid, "user", body.message)
+
+        sources: list[dict] = []
+        context: list[dict] = []
+        if body.use_documents:
+            # Include the previous question so follow-ups ("and for 2024?") still
+            # find the right passages.
+            prev = [m["content"] for m in history if m["role"] == "user"][-1:]
+            sources = await index.search(
+                user["id"], "\n".join([*prev, body.message]), doc_ids=body.document_ids
+            )
+            context = [{
+                "role": "system",
+                "content": build_context_prompt(sources) if sources else
+                "The user asked you to answer from their documents, but no relevant "
+                "excerpts were found. Say so, then answer from general knowledge if you can, "
+                "making clear it isn't from their documents.",
+            }]
+        public_sources = [
+            {k: s[k] for k in ("n", "document_id", "filename", "page")} | {"snippet": s["text"][:300]}
+            for s in sources
+        ]
+
         messages = [{"role": "system", "content": settings.system_prompt}, *history,
-                    {"role": "user", "content": body.message}]
+                    *context, {"role": "user", "content": body.message}]
         options = {"temperature": body.temperature} if body.temperature is not None else {}
 
         def sse(obj: dict) -> str:
@@ -217,6 +329,8 @@ def create_app(
 
         async def events():
             yield sse({"type": "meta", "conversation_id": cid, "model": model})
+            if body.use_documents:
+                yield sse({"type": "sources", "sources": public_sources})
             parts: list[str] = []
             try:
                 async for text in llm.stream_chat(model, messages, **options):
@@ -228,7 +342,7 @@ def create_app(
             finally:
                 # Save whatever was generated, even if the user stopped early.
                 if parts:
-                    db.add_message(cid, "assistant", "".join(parts))
+                    db.add_message(cid, "assistant", "".join(parts), public_sources or None)
 
         return StreamingResponse(
             events(),
@@ -240,7 +354,7 @@ def create_app(
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/")
-    async def index():
+    async def home():
         return FileResponse(STATIC_DIR / "index.html")
 
     return app

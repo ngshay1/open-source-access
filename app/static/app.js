@@ -1,7 +1,12 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const state = { config: null, user: null, conversationId: null, controller: null };
+const state = { config: null, user: null, conversationId: null, controller: null, docs: [], docsTimer: null };
+
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -33,15 +38,73 @@ function format(text) {
     .replace(/`([^`\n]+)`/g, "<code>$1</code>");
 }
 
-function addMessage(role, text) {
+function addMessage(role, text, sources = null) {
   const empty = $("messages").querySelector(".empty");
   if (empty) empty.remove();
   const el = document.createElement("div");
   el.className = `msg ${role}`;
-  el.innerHTML = format(text);
   $("messages").appendChild(el);
+  if (sources) setSources(el, sources);
+  renderText(el, text);
   scrollDown();
   return el;
+}
+
+// ---------- citations ----------
+function sourceUrl(s) {
+  return `/api/documents/${encodeURIComponent(s.document_id)}/file` + (s.page ? `#page=${s.page}` : "");
+}
+
+// Turn "[1]" / "[1, 2]" in the answer into links to the cited document (outside code blocks).
+function linkCitations(html, sources) {
+  if (!sources || !sources.length) return html;
+  const byN = new Map(sources.map((s) => [s.n, s]));
+  return html.split(/(<pre>[\s\S]*?<\/pre>)/).map((part) => {
+    if (part.startsWith("<pre>")) return part;
+    return part.replace(/(^|[\s.,;:!?()\]])\[(\d+(?:\s*,\s*\d+)*)\]/g, (m, pre, nums) => {
+      const links = nums.split(",").map((n) => {
+        const s = byN.get(Number(n.trim()));
+        if (!s) return null;
+        const title = escapeHtml(`${s.filename}${s.page ? ", page " + s.page : ""}`);
+        return `<a class="cite" href="${sourceUrl(s)}" target="_blank" rel="noopener" title="${title}">[${s.n}]</a>`;
+      });
+      return links.every(Boolean) ? pre + links.join("") : m;
+    });
+  }).join("");
+}
+
+function renderText(el, text) {
+  el.innerHTML = linkCitations(format(text), el._sources);
+  // Fade sources the answer didn't cite (once it has cited at least one).
+  if (el._bar) {
+    const cited = new Set([...el.querySelectorAll("a.cite")].map((a) => a.textContent));
+    for (const chip of el._bar.querySelectorAll("a")) {
+      chip.classList.toggle("uncited", cited.size > 0 && !cited.has(chip.dataset.n));
+    }
+  }
+}
+
+function setSources(el, sources) {
+  el._sources = sources;
+  const bar = document.createElement("div");
+  bar.className = "sources";
+  if (!sources.length) {
+    bar.innerHTML = '<span class="none">No matching passages found in your documents.</span>';
+  } else {
+    bar.innerHTML = '<span class="label">Sources:</span>';
+    for (const s of sources) {
+      const a = document.createElement("a");
+      a.href = sourceUrl(s);
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.dataset.n = `[${s.n}]`;
+      a.textContent = `[${s.n}] ${s.filename}${s.page ? " · p." + s.page : ""}`;
+      a.title = s.snippet + (s.snippet.length >= 300 ? "…" : "");
+      bar.appendChild(a);
+    }
+  }
+  el._bar = bar;
+  el.after(bar);
 }
 
 function scrollDown() {
@@ -140,7 +203,7 @@ async function openConversation(id) {
   const conv = await api(`/api/conversations/${id}`);
   state.conversationId = id;
   clearMessages();
-  for (const m of conv.messages) addMessage(m.role, m.content);
+  for (const m of conv.messages) addMessage(m.role, m.content, m.sources);
   const sel = $("model-select");
   if (![...sel.options].some((o) => o.value === conv.model)) sel.add(new Option(conv.model));
   sel.value = conv.model;
@@ -181,6 +244,7 @@ async function send(text) {
         message: text,
         conversation_id: state.conversationId,
         model: $("model-select").value || null,
+        use_documents: $("use-docs").checked,
       }),
     });
     if (!res.ok) {
@@ -203,9 +267,11 @@ async function send(text) {
         const ev = JSON.parse(line.slice(5));
         if (ev.type === "meta") {
           state.conversationId = ev.conversation_id;
+        } else if (ev.type === "sources") {
+          setSources(out, ev.sources);
         } else if (ev.type === "token") {
           reply += ev.text;
-          out.innerHTML = format(reply);
+          renderText(out, reply);
           scrollDown();
         } else if (ev.type === "error") {
           throw new Error(ev.message);
@@ -294,6 +360,136 @@ $("add-user-form").addEventListener("submit", async (e) => {
   }
 });
 
+// ---------- documents ----------
+function fmtSize(n) {
+  return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+}
+
+async function loadDocuments() {
+  try {
+    state.docs = await api("/api/documents");
+  } catch {
+    return;
+  }
+  const ready = state.docs.filter((d) => d.status === "ready").length;
+  $("doc-count").textContent = state.docs.length ? `(${ready})` : "";
+  renderDocuments();
+  clearTimeout(state.docsTimer);
+  if (state.docs.some((d) => d.status === "processing")) {
+    state.docsTimer = setTimeout(loadDocuments, 1500);
+  }
+}
+
+function renderDocuments() {
+  const ul = $("doc-list");
+  ul.innerHTML = "";
+  if (!state.docs.length) {
+    ul.innerHTML = '<li class="muted">No documents yet.</li>';
+    return;
+  }
+  for (const d of state.docs) {
+    const li = document.createElement("li");
+    const main = document.createElement("div");
+    main.className = "doc-main";
+    const name = document.createElement("a");
+    name.className = "doc-name";
+    name.href = `/api/documents/${d.id}/file`;
+    name.target = "_blank";
+    name.rel = "noopener";
+    name.textContent = d.filename;
+    const meta = document.createElement("div");
+    meta.className = "doc-meta";
+    if (d.status === "processing") meta.textContent = "Indexing…";
+    else if (d.status === "error") { meta.textContent = d.note || "Failed"; meta.classList.add("err"); }
+    else meta.textContent = `${fmtSize(d.size)} · ${d.chunk_count} section${d.chunk_count === 1 ? "" : "s"}`;
+    if (d.shared) meta.insertAdjacentHTML("beforeend", ' <span class="badge">shared</span>');
+    if (d.status === "ready" && !d.semantic) {
+      const b = document.createElement("span");
+      b.className = "badge";
+      b.textContent = "keyword search only";
+      b.title = d.note || "No embedding model available";
+      meta.appendChild(b);
+    }
+    main.append(name, meta);
+    li.appendChild(main);
+    if (d.mine || state.user.is_admin) {
+      const del = document.createElement("button");
+      del.className = "link";
+      del.textContent = "Delete";
+      del.onclick = async () => {
+        if (!confirm(`Delete ${d.filename}?`)) return;
+        try { await api(`/api/documents/${d.id}`, { method: "DELETE" }); } catch (err) { $("docs-error").textContent = err.message; }
+        loadDocuments();
+      };
+      li.appendChild(del);
+    }
+    ul.appendChild(li);
+  }
+}
+
+async function uploadFiles(files) {
+  const errors = [];
+  const maxBytes = state.config.max_upload_mb * 1048576;
+  $("docs-error").textContent = "";
+  let uploaded = 0;
+  for (const file of files) {
+    if (file.size > maxBytes) {
+      errors.push(`${file.name}: larger than ${state.config.max_upload_mb} MB`);
+      continue;
+    }
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("shared", $("share-input").checked ? "true" : "false");
+    const res = await fetch("/api/documents", { method: "POST", body: fd, credentials: "same-origin" });
+    if (res.ok) uploaded++;
+    else {
+      let detail = res.statusText;
+      try { detail = (await res.json()).detail; } catch {}
+      errors.push(`${file.name}: ${detail}`);
+    }
+  }
+  $("docs-error").textContent = errors.join(" · ");
+  if (uploaded) {
+    $("use-docs").checked = true;
+    store.set("useDocs", "1");
+  }
+  loadDocuments();
+}
+
+$("docs-btn").addEventListener("click", () => {
+  loadDocuments();
+  $("docs-dialog").showModal();
+  document.querySelector(".sidebar").classList.remove("open");
+});
+$("docs-close").addEventListener("click", () => $("docs-dialog").close());
+$("file-input").addEventListener("change", (e) => {
+  uploadFiles([...e.target.files]);
+  e.target.value = "";
+});
+$("use-docs").addEventListener("change", (e) => store.set("useDocs", e.target.checked ? "1" : "0"));
+
+// Drag files anywhere onto the window to upload them.
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+window.addEventListener("dragenter", (e) => {
+  if (!hasFiles(e) || $("app-view").classList.contains("hidden")) return;
+  dragDepth++;
+  $("drop-overlay").classList.remove("hidden");
+});
+window.addEventListener("dragleave", () => {
+  if (--dragDepth <= 0) { dragDepth = 0; $("drop-overlay").classList.add("hidden"); }
+});
+window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  $("drop-overlay").classList.add("hidden");
+  if ($("app-view").classList.contains("hidden")) return;
+  if (!$("docs-dialog").open) $("docs-dialog").showModal();
+  uploadFiles([...e.dataTransfer.files]);
+});
+
 // ---------- boot ----------
 async function startApp() {
   state.user = await api("/api/auth/me");
@@ -304,7 +500,11 @@ async function startApp() {
     $("user-name").textContent = state.user.username;
     $("admin-btn").classList.toggle("hidden", !state.user.is_admin);
   }
-  await Promise.all([loadModels(), loadConversations()]);
+  $("file-input").accept = state.config.document_types.join(",");
+  $("doc-types").textContent = `Supported: ${state.config.document_types.join(" ")} (max ${state.config.max_upload_mb} MB).`;
+  $("share-box").classList.toggle("hidden", !(state.config.auth_mode === "local" && state.user.is_admin));
+  $("use-docs").checked = store.get("useDocs") === "1";
+  await Promise.all([loadModels(), loadConversations(), loadDocuments()]);
   $("input").focus();
 }
 

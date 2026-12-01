@@ -24,6 +24,7 @@
     <aside class="sidebar">
       <button id="new-chat" class="primary">+ New chat</button>
       <ul id="conv-list"></ul>
+      <button id="docs-btn">📄 Documents <span id="doc-count" class="muted"></span></button>
       <div class="sidebar-foot">
         <div id="server-status" class="status">Checking model server…</div>
         <div id="user-box" class="hidden">
@@ -38,6 +39,9 @@
       <header class="chat-head">
         <button id="menu-btn" class="link menu">☰</button>
         <label>Model <select id="model-select"></select></label>
+        <label class="inline toggle" title="Answer using your uploaded documents, with citations">
+          <input type="checkbox" id="use-docs"> Use documents
+        </label>
       </header>
       <div id="messages" class="messages">
         <div class="empty">Ask anything. Everything runs on this computer — nothing leaves your network.</div>
@@ -63,6 +67,25 @@
     <p id="admin-error" class="error"></p>
     <button id="admin-close" class="link">Close</button>
   </dialog>
+
+  <!-- Documents library -->
+  <dialog id="docs-dialog" class="wide">
+    <h2>Documents</h2>
+    <p class="muted">Upload files, then turn on <b>Use documents</b> to ask questions about them.
+      Files stay on this computer. <span id="doc-types"></span></p>
+    <form id="upload-form">
+      <label id="drop-zone" class="drop-zone">
+        <input id="file-input" type="file" multiple hidden>
+        <span>Drop files here or <u>browse</u></span>
+      </label>
+      <label id="share-box" class="inline hidden"><input id="share-input" type="checkbox"> Share with everyone</label>
+    </form>
+    <p id="docs-error" class="error"></p>
+    <ul id="doc-list"></ul>
+    <button id="docs-close" class="link">Close</button>
+  </dialog>
+
+  <div id="drop-overlay" class="drop-overlay hidden">Drop to add to your documents</div>
 
   <script src="/static/app.js"></script>
 </body>
