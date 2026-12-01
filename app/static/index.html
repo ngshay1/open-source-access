@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local AI</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <!-- Login / first-time setup -->
+  <section id="auth-view" class="auth hidden">
+    <form id="auth-form" class="card">
+      <h1 id="auth-title">Sign in</h1>
+      <p id="auth-hint" class="muted"></p>
+      <label>Username <input name="username" autocomplete="username" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Continue</button>
+      <p id="auth-error" class="error"></p>
+    </form>
+  </section>
+
+  <!-- Main app -->
+  <div id="app-view" class="layout hidden">
+    <aside class="sidebar">
+      <button id="new-chat" class="primary">+ New chat</button>
+      <ul id="conv-list"></ul>
+      <button id="docs-btn">📄 Documents <span id="doc-count" class="muted"></span></button>
+      <div class="sidebar-foot">
+        <div id="server-status" class="status">Checking model server…</div>
+        <div id="user-box" class="hidden">
+          <span id="user-name"></span>
+          <button id="admin-btn" class="link hidden">Users</button>
+          <button id="logout-btn" class="link">Sign out</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="chat">
+      <header class="chat-head">
+        <button id="menu-btn" class="link menu">☰</button>
+        <label>Model <select id="model-select"></select></label>
+        <label class="inline toggle" title="Answer using your uploaded documents, with citations">
+          <input type="checkbox" id="use-docs"> Use documents
+        </label>
+      </header>
+      <div id="messages" class="messages">
+        <div class="empty">Ask anything. Everything runs on this computer — nothing leaves your network.</div>
+      </div>
+      <form id="composer" class="composer">
+        <textarea id="input" rows="1" placeholder="Message the local model… (Enter to send, Shift+Enter for newline)"></textarea>
+        <button id="send-btn" type="submit" class="primary">Send</button>
+        <button id="stop-btn" type="button" class="hidden">Stop</button>
+      </form>
+    </main>
+  </div>
+
+  <!-- Admin: user management -->
+  <dialog id="admin-dialog">
+    <h2>Users</h2>
+    <ul id="user-list"></ul>
+    <form id="add-user-form">
+      <input name="username" placeholder="username" required>
+      <input name="password" type="password" placeholder="password (8+ chars)" minlength="8" required>
+      <label class="inline"><input name="is_admin" type="checkbox"> admin</label>
+      <button type="submit">Add user</button>
+    </form>
+    <p id="admin-error" class="error"></p>
+    <button id="admin-close" class="link">Close</button>
+  </dialog>
+
+  <!-- Documents library -->
+  <dialog id="docs-dialog" class="wide">
+    <h2>Documents</h2>
+    <p class="muted">Upload files, then turn on <b>Use documents</b> to ask questions about them.
+      Files stay on this computer. <span id="doc-types"></span></p>
+    <form id="upload-form">
+      <label id="drop-zone" class="drop-zone">
+        <input id="file-input" type="file" multiple hidden>
+        <span>Drop files here or <u>browse</u></span>
+      </label>
+      <label id="share-box" class="inline hidden"><input id="share-input" type="checkbox"> Share with everyone</label>
+    </form>
+    <p id="docs-error" class="error"></p>
+    <ul id="doc-list"></ul>
+    <button id="docs-close" class="link">Close</button>
+  </dialog>
+
+  <div id="drop-overlay" class="drop-overlay hidden">Drop to add to your documents</div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
