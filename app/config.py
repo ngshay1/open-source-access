@@ -1,0 +1,66 @@
+"""Settings loaded from environment variables (and an optional .env file)."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def _load_dotenv(path: Path) -> None:
+    """Minimal .env loader so we don't need python-dotenv. Real env vars win."""
+    if not path.is_file():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+@dataclass(frozen=True)
+class Settings:
+    llm_base_url: str
+    llm_api_key: str
+    default_model: str
+    host: str
+    port: int
+    data_dir: Path
+    auth_mode: str  # "none" | "local"
+    session_hours: int
+    max_concurrent_generations: int
+    queue_timeout_seconds: float
+    system_prompt: str
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "app.db"
+
+    @property
+    def auth_enabled(self) -> bool:
+        return self.auth_mode == "local"
+
+
+def load_settings(env_file: str | None = ".env") -> Settings:
+    if env_file:
+        _load_dotenv(Path(env_file))
+    e = os.environ.get
+    auth_mode = e("AUTH_MODE", "none").lower()
+    if auth_mode not in ("none", "local"):
+        raise ValueError(f"AUTH_MODE must be 'none' or 'local', got {auth_mode!r}")
+    return Settings(
+        llm_base_url=e("LLM_BASE_URL", "http://localhost:11434/v1").rstrip("/"),
+        llm_api_key=e("LLM_API_KEY", ""),
+        default_model=e("DEFAULT_MODEL", "llama3.2:3b"),
+        host=e("HOST", "127.0.0.1"),
+        port=int(e("PORT", "8000")),
+        data_dir=Path(e("DATA_DIR", "./data")),
+        auth_mode=auth_mode,
+        session_hours=int(e("SESSION_HOURS", "168")),
+        max_concurrent_generations=max(1, int(e("MAX_CONCURRENT_GENERATIONS", "1"))),
+        queue_timeout_seconds=float(e("QUEUE_TIMEOUT_SECONDS", "120")),
+        system_prompt=e(
+            "SYSTEM_PROMPT", "You are a helpful assistant running locally on this computer."
+        ),
+    )

@@ -1,0 +1,260 @@
+"""HTTP API + web UI for querying local open-source models."""
+
+from __future__ import annotations
+
+import json
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import auth
+from .config import Settings, load_settings
+from .db import LOCAL_USER_ID, Database
+from .llm import LLMClient, LLMError
+
+STATIC_DIR = Path(__file__).parent / "static"
+COOKIE = "osa_session"
+LOCALHOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+class LoginBody(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class NewUserBody(LoginBody):
+    password: str = Field(min_length=8, max_length=256)
+    is_admin: bool = False
+
+
+class ChatBody(BaseModel):
+    message: str = Field(min_length=1, max_length=100_000)
+    conversation_id: str | None = None
+    model: str | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
+
+
+def create_app(
+    settings: Settings | None = None, transport: httpx.AsyncBaseTransport | None = None
+) -> FastAPI:
+    settings = settings or load_settings()
+    db = Database(settings.db_path)
+    llm = LLMClient(
+        settings.llm_base_url,
+        settings.llm_api_key,
+        settings.max_concurrent_generations,
+        settings.queue_timeout_seconds,
+        transport=transport,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        await llm.close()
+
+    app = FastAPI(title="Open Source Access", lifespan=lifespan)
+    app.state.settings, app.state.db, app.state.llm = settings, db, llm
+
+    # ---------- auth helpers ----------
+    def current_user(request: Request) -> dict:
+        if not settings.auth_enabled:
+            return {"id": LOCAL_USER_ID, "username": "local", "is_admin": True}
+        token = request.cookies.get(COOKIE)
+        header = request.headers.get("authorization", "")
+        if not token and header.lower().startswith("bearer "):
+            token = header[7:].strip()
+        user = db.get_session_user(token) if token else None
+        if not user:
+            raise HTTPException(401, "Not logged in")
+        return {"id": user["id"], "username": user["username"], "is_admin": bool(user["is_admin"])}
+
+    def admin_user(user: dict = Depends(current_user)) -> dict:
+        if not user["is_admin"]:
+            raise HTTPException(403, "Admin only")
+        return user
+
+    def start_session(response: Response, user_id: str) -> str:
+        token = auth.new_token()
+        db.create_session(token, user_id, time.time() + settings.session_hours * 3600)
+        response.set_cookie(
+            COOKIE, token, httponly=True, samesite="strict",
+            max_age=settings.session_hours * 3600,
+        )
+        return token
+
+    # ---------- public ----------
+    @app.get("/api/config")
+    async def get_config():
+        return {
+            "auth_mode": settings.auth_mode,
+            "default_model": settings.default_model,
+            "needs_setup": settings.auth_enabled and db.count_users() == 0,
+        }
+
+    @app.get("/api/health")
+    async def health():
+        return {
+            "ok": True,
+            "model_server": await llm.health(),
+            "queued_requests": llm.waiting,
+        }
+
+    # ---------- auth ----------
+    @app.post("/api/auth/setup")
+    async def setup(body: LoginBody, request: Request, response: Response):
+        """Create the first admin. Only allowed from the PC itself, and only once."""
+        if not settings.auth_enabled:
+            raise HTTPException(400, "Auth is disabled (AUTH_MODE=none)")
+        if db.count_users() > 0:
+            raise HTTPException(409, "Already set up")
+        if request.client and request.client.host not in LOCALHOSTS:
+            raise HTTPException(
+                403,
+                "First-time setup must be done on the host PC, or run: "
+                "python -m app.cli create-user <name> --admin",
+            )
+        if len(body.password) < 8:
+            raise HTTPException(422, "Password must be at least 8 characters")
+        uid = db.create_user(body.username, auth.hash_password(body.password), True)
+        start_session(response, uid)
+        return {"username": body.username, "is_admin": True}
+
+    @app.post("/api/auth/login")
+    async def login(body: LoginBody, response: Response):
+        if not settings.auth_enabled:
+            raise HTTPException(400, "Auth is disabled (AUTH_MODE=none)")
+        user = db.get_user_by_name(body.username)
+        if not user or not auth.verify_password(body.password, user["password_hash"]):
+            raise HTTPException(401, "Invalid username or password")
+        token = start_session(response, user["id"])
+        return {"username": user["username"], "is_admin": bool(user["is_admin"]), "token": token}
+
+    @app.post("/api/auth/logout")
+    async def logout(request: Request, response: Response):
+        token = request.cookies.get(COOKIE)
+        if token:
+            db.delete_session(token)
+        response.delete_cookie(COOKIE)
+        return {"ok": True}
+
+    @app.get("/api/auth/me")
+    async def me(user: dict = Depends(current_user)):
+        return user
+
+    # ---------- admin ----------
+    @app.get("/api/admin/users")
+    async def list_users(_: dict = Depends(admin_user)):
+        return db.list_users()
+
+    @app.post("/api/admin/users", status_code=201)
+    async def add_user(body: NewUserBody, _: dict = Depends(admin_user)):
+        if db.get_user_by_name(body.username):
+            raise HTTPException(409, "Username taken")
+        uid = db.create_user(body.username, auth.hash_password(body.password), body.is_admin)
+        return {"id": uid, "username": body.username, "is_admin": body.is_admin}
+
+    @app.delete("/api/admin/users/{user_id}")
+    async def remove_user(user_id: str, admin: dict = Depends(admin_user)):
+        if user_id == admin["id"]:
+            raise HTTPException(400, "You can't delete yourself")
+        if not db.get_user(user_id):
+            raise HTTPException(404, "No such user")
+        db.delete_user(user_id)
+        return {"ok": True}
+
+    # ---------- models & conversations ----------
+    @app.get("/api/models")
+    async def models(_: dict = Depends(current_user)):
+        try:
+            return {"models": await llm.list_models(), "default": settings.default_model}
+        except LLMError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @app.get("/api/conversations")
+    async def conversations(user: dict = Depends(current_user)):
+        return db.list_conversations(user["id"])
+
+    @app.get("/api/conversations/{cid}")
+    async def conversation(cid: str, user: dict = Depends(current_user)):
+        conv = db.get_conversation(user["id"], cid)
+        if not conv:
+            raise HTTPException(404, "Conversation not found")
+        return conv
+
+    @app.delete("/api/conversations/{cid}")
+    async def delete_conversation(cid: str, user: dict = Depends(current_user)):
+        if not db.delete_conversation(user["id"], cid):
+            raise HTTPException(404, "Conversation not found")
+        return {"ok": True}
+
+    # ---------- chat (streams Server-Sent Events) ----------
+    @app.post("/api/chat")
+    async def chat(body: ChatBody, user: dict = Depends(current_user)):
+        if body.conversation_id:
+            conv = db.get_conversation(user["id"], body.conversation_id)
+            if not conv:
+                raise HTTPException(404, "Conversation not found")
+            cid, model = conv["id"], body.model or conv["model"]
+            history = [{"role": m["role"], "content": m["content"]} for m in conv["messages"]]
+        else:
+            model = body.model or settings.default_model
+            title = body.message.strip().splitlines()[0][:60]
+            cid, history = db.create_conversation(user["id"], title, model), []
+
+        db.add_message(cid, "user", body.message)
+        messages = [{"role": "system", "content": settings.system_prompt}, *history,
+                    {"role": "user", "content": body.message}]
+        options = {"temperature": body.temperature} if body.temperature is not None else {}
+
+        def sse(obj: dict) -> str:
+            return f"data: {json.dumps(obj)}\n\n"
+
+        async def events():
+            yield sse({"type": "meta", "conversation_id": cid, "model": model})
+            parts: list[str] = []
+            try:
+                async for text in llm.stream_chat(model, messages, **options):
+                    parts.append(text)
+                    yield sse({"type": "token", "text": text})
+                yield sse({"type": "done"})
+            except LLMError as exc:
+                yield sse({"type": "error", "message": str(exc)})
+            finally:
+                # Save whatever was generated, even if the user stopped early.
+                if parts:
+                    db.add_message(cid, "assistant", "".join(parts))
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # ---------- web UI ----------
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.get("/")
+    async def index():
+        return FileResponse(STATIC_DIR / "index.html")
+
+    return app
+
+
+def run() -> None:
+    import uvicorn
+
+    s = load_settings()
+    if s.host not in ("127.0.0.1", "localhost", "::1") and not s.auth_enabled:
+        print("WARNING: listening on the network with AUTH_MODE=none. "
+              "Anyone on your network can use this. Set AUTH_MODE=local.")
+    uvicorn.run(create_app(s), host=s.host, port=s.port)
+
+
+if __name__ == "__main__":
+    run()
