@@ -21,6 +21,7 @@ from .config import Settings, load_settings
 from .db import LOCAL_USER_ID, Database
 from .documents import SUPPORTED_EXTENSIONS
 from .llm import LLMClient, LLMError
+from .context import fit
 from .rag import DocumentIndex, build_context_prompt
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -178,6 +179,7 @@ def create_app(
             "QUEUE_TIMEOUT_SECONDS": f"{settings.queue_timeout_seconds:g}",
             "RAG_TOP_K": str(settings.rag_top_k), "CHUNK_SIZE": str(settings.chunk_size),
             "CHUNK_OVERLAP": str(settings.chunk_overlap), "MAX_UPLOAD_MB": str(settings.max_upload_mb),
+            "CONTEXT_TOKENS": str(settings.context_tokens),
             "HARDWARE_PROFILE": settings.hardware_profile,
         }
 
@@ -209,6 +211,7 @@ def create_app(
             "models": {"chat": settings.default_model, "embedding": settings.embed_model or None},
             "performance": {"max_concurrent_generations": settings.max_concurrent_generations,
                             "queued_requests": llm.waiting, "rag_top_k": settings.rag_top_k,
+                            "context_tokens": settings.context_tokens,
                             "max_upload_mb": settings.max_upload_mb},
             "hardware": {"description": hw.describe(), "cpu": hw.cpu,
                          "ram_gb": round(hw.ram / wizard.GB) if hw.ram else None,
@@ -365,7 +368,6 @@ def create_app(
         db.add_message(cid, "user", body.message)
 
         sources: list[dict] = []
-        context: list[dict] = []
         if body.use_documents:
             # Include the previous question so follow-ups ("and for 2024?") still
             # find the right passages.
@@ -373,27 +375,33 @@ def create_app(
             sources = await index.search(
                 user["id"], "\n".join([*prev, body.message]), doc_ids=body.document_ids
             )
-            context = [{
-                "role": "system",
-                "content": build_context_prompt(sources) if sources else
-                "The user asked you to answer from their documents, but no relevant "
-                "excerpts were found. Say so, then answer from general knowledge if you can, "
-                "making clear it isn't from their documents.",
-            }]
+
+        def sources_prompt(kept: list[dict]) -> str:
+            if kept:
+                return build_context_prompt(kept)
+            return ("The user asked you to answer from their documents, but no relevant "
+                    "excerpts were found. Say so, then answer from general knowledge if you can, "
+                    "making clear it isn't from their documents.")
+
+        # Fit everything into the model's context window (drops old turns first).
+        fitted = fit(
+            system_prompt=settings.system_prompt, history=history, question=body.message,
+            sources=sources, build_sources_prompt=sources_prompt if body.use_documents else None,
+            context_tokens=settings.context_tokens,
+        )
+        messages = fitted.messages
         public_sources = [
             {k: s[k] for k in ("n", "document_id", "filename", "page")} | {"snippet": s["text"][:300]}
-            for s in sources
+            for s in fitted.sources
         ]
-
-        messages = [{"role": "system", "content": settings.system_prompt}, *history,
-                    *context, {"role": "user", "content": body.message}]
         options = {"temperature": body.temperature} if body.temperature is not None else {}
 
         def sse(obj: dict) -> str:
             return f"data: {json.dumps(obj)}\n\n"
 
         async def events():
-            yield sse({"type": "meta", "conversation_id": cid, "model": model})
+            yield sse({"type": "meta", "conversation_id": cid, "model": model,
+                       "history_dropped": fitted.history_dropped})
             if body.use_documents:
                 yield sse({"type": "sources", "sources": public_sources})
             parts: list[str] = []

@@ -159,7 +159,7 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
     r.info("Settings", f"hardware profile {s.hardware_profile or '(not set)'}\nmodel server {s.llm_base_url}\nchat model {s.default_model}, "
                        f"embedding model {s.embed_model or '(none: keyword search only)'}\n"
                        f"app on {s.host}:{s.port}, AUTH_MODE={s.auth_mode}, "
-                       f"{s.max_concurrent_generations} generation(s) at once")
+                       f"{s.max_concurrent_generations} generation(s) at once, context {s.context_tokens} tokens")
     if s.host not in ("127.0.0.1", "localhost", "::1") and not s.auth_enabled:
         r.warn("Network access without login",
                "HOST lets other PCs connect but AUTH_MODE=none. Set AUTH_MODE=local.")

@@ -40,7 +40,7 @@ def test_profiles_are_complete_and_consistent():
     profiles = wizard.load_profiles()
     assert list(profiles) == ["default", "small", "medium", "large", "ai-workstation-300"]
     tuning = {"DEFAULT_MODEL", "EMBED_MODEL", "MAX_CONCURRENT_GENERATIONS", "QUEUE_TIMEOUT_SECONDS",
-              "RAG_TOP_K", "CHUNK_SIZE", "CHUNK_OVERLAP", "MAX_UPLOAD_MB"}
+              "RAG_TOP_K", "CHUNK_SIZE", "CHUNK_OVERLAP", "MAX_UPLOAD_MB", "CONTEXT_TOKENS"}
     for name, p in profiles.items():
         assert set(p.app) == tuning, name  # every profile sets every tuning key, so switching is clean
         assert p.title and p.summary, name

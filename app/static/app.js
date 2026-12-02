@@ -290,6 +290,11 @@ async function send(text) {
         const ev = JSON.parse(line.slice(5));
         if (ev.type === "meta") {
           state.conversationId = ev.conversation_id;
+          if (ev.history_dropped > 0) {
+            const note = el("div", "trim-note",
+              "This chat is long, so its earliest messages were left out to fit the model's memory.");
+            out.before(note);
+          }
         } else if (ev.type === "sources") {
           setSources(out, ev.sources);
         } else if (ev.type === "reasoning") {
@@ -437,7 +442,7 @@ async function loadSystem() {
   row("Models", `Chat: ${info.models.chat}`, `Document search: ${info.models.embedding || "keyword only"}`);
   row("Who can connect", info.access.label, `${info.access.host}:${info.access.port}`);
   row("Capacity", `${info.performance.max_concurrent_generations} answer(s) at once`,
-      `${info.performance.queued_requests} waiting now · ${info.performance.rag_top_k} excerpts per document question · uploads up to ${info.performance.max_upload_mb} MB`);
+      `${info.performance.queued_requests} waiting now · ${info.performance.context_tokens.toLocaleString()}-token context · ${info.performance.rag_top_k} excerpts per document question · uploads up to ${info.performance.max_upload_mb} MB`);
   box.innerHTML = "";
   box.appendChild(dl);
   $("system-hint").textContent = "To change the setup: " + info.how_to_change;

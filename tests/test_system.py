@@ -30,7 +30,8 @@ def client(tmp_path, monkeypatch, **overrides):
         queue_timeout_seconds=float(large["QUEUE_TIMEOUT_SECONDS"]), system_prompt="t",
         embed_model=large["EMBED_MODEL"], rag_top_k=int(large["RAG_TOP_K"]),
         chunk_size=int(large["CHUNK_SIZE"]), chunk_overlap=int(large["CHUNK_OVERLAP"]),
-        max_upload_mb=int(large["MAX_UPLOAD_MB"]), hardware_profile="")
+        max_upload_mb=int(large["MAX_UPLOAD_MB"]), context_tokens=int(large["CONTEXT_TOKENS"]),
+        hardware_profile="")
     s = dataclasses.replace(s, **overrides)
     monkeypatch.setattr(wizard, "detect_hardware", lambda: wizard.Hardware(
         "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S", 128 * wizard.GB, None, True))
