@@ -49,6 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     rs.add_argument("file")
     rs.add_argument("--with-env", action="store_true", help="also restore the settings file (.env)")
     rs.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    se = sub.add_parser("set-env", help=argparse.SUPPRESS)  # used by the installers
+    se.add_argument("pairs", nargs="+", metavar="KEY=VALUE")
+    se.add_argument("--env-file", default=".env")
     wr = sub.add_parser("wait-ready", help="Wait until the running app responds (used by installers)")
     wr.add_argument("--timeout", type=float, default=30)
     sub.add_parser("doctor", help="Check settings, model server, models and hardware")
@@ -86,6 +89,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "apply-profile":
         return wizard.run_setup(Path(args.env_file), wizard.Choices(profile=args.name),
                                 interactive_mode=False)
+    if args.cmd == "set-env":
+        changes = dict(p.split("=", 1) for p in args.pairs if "=" in p)
+        wizard.merge_env(Path(args.env_file), changes, "installer")
+        return 0
     if args.cmd == "ollama-env":
         if args.all_keys:
             print("\n".join(wizard.all_ollama_keys(wizard.load_profiles())))

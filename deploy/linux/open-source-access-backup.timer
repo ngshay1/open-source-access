@@ -1,0 +1,13 @@
+# Runs the daily backup at about 2:30 at night. If the PC was off then,
+# it runs soon after the next start (Persistent=true).
+
+[Unit]
+Description=Daily backup of Open Source Access
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
