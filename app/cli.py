@@ -3,6 +3,7 @@
     python -m app.cli create-user alice --admin
     python -m app.cli list-users
     python -m app.cli delete-user alice
+    python -m app.cli reset-password alice   # e.g. when no admin can sign in
     python -m app.cli doctor        # check the model server, models and hardware
     python -m app.cli setup         # choose hardware profile, runtime and who can connect
     python -m app.cli setup --profile large --runtime ollama --access network   # no questions
@@ -29,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list-users")
     d = sub.add_parser("delete-user")
     d.add_argument("username")
+    rp = sub.add_parser("reset-password", help="Set a new password (prompts) and sign the user out")
+    rp.add_argument("username")
     sub.add_parser("doctor", help="Check settings, model server, models and hardware")
 
     from . import wizard
@@ -95,6 +98,18 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "list-users":
         for u in db.list_users():
             print(f"{u['username']}{'  (admin)' if u['is_admin'] else ''}")
+    elif args.cmd == "reset-password":
+        user = db.get_user_by_name(args.username)
+        if not user:
+            print("No such user", file=sys.stderr)
+            return 1
+        pw = getpass.getpass("New password (min 8 chars): ")
+        if len(pw) < 8 or pw != getpass.getpass("Repeat: "):
+            print("Passwords too short or don't match", file=sys.stderr)
+            return 1
+        db.update_password(user["id"], auth.hash_password(pw))
+        db.delete_user_sessions(user["id"])
+        print(f"Password changed for {args.username!r}; they are signed out everywhere.")
     elif args.cmd == "delete-user":
         user = db.get_user_by_name(args.username)
         if not user:

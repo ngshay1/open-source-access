@@ -23,6 +23,7 @@ from .documents import SUPPORTED_EXTENSIONS
 from .llm import LLMClient, LLMError
 from .context import fit
 from .rag import DocumentIndex, build_context_prompt
+from .ratelimit import LoginLimiter
 
 STATIC_DIR = Path(__file__).parent / "static"
 COOKIE = "osa_session"
@@ -37,6 +38,15 @@ class LoginBody(BaseModel):
 class NewUserBody(LoginBody):
     password: str = Field(min_length=8, max_length=256)
     is_admin: bool = False
+
+
+class PasswordChangeBody(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
+
+
+class PasswordSetBody(BaseModel):
+    password: str = Field(min_length=8, max_length=256)
 
 
 class ChatBody(BaseModel):
@@ -72,6 +82,10 @@ def create_app(
         transport=transport,
     )
     index = DocumentIndex(db, llm, settings)
+    limiter = LoginLimiter()
+    # Checked against when a username doesn't exist, so a wrong username takes as
+    # long as a wrong password (timing doesn't reveal which usernames exist).
+    dummy_hash = auth.hash_password(auth.new_token())
     hardware: list[wizard.Hardware] = []  # detected once, on first use (may call nvidia-smi)
 
     @asynccontextmanager
@@ -82,6 +96,7 @@ def create_app(
 
     app = FastAPI(title="Open Source Access", lifespan=lifespan)
     app.state.settings, app.state.db, app.state.llm, app.state.index = settings, db, llm, index
+    app.state.limiter = limiter
 
     # ---------- auth helpers ----------
     def current_user(request: Request) -> dict:
@@ -100,6 +115,19 @@ def create_app(
         if not user["is_admin"]:
             raise HTTPException(403, "Admin only")
         return user
+
+    def client_address(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def check_limit(username: str, request: Request) -> None:
+        wait = limiter.retry_after(username, client_address(request))
+        if wait is not None:
+            minutes = max(1, round(wait / 60))
+            raise HTTPException(
+                429, f"Too many failed attempts. Try again in about {minutes} minute"
+                     f"{'s' if minutes != 1 else ''}.",
+                headers={"Retry-After": str(int(wait) + 1)},
+            )
 
     def start_session(response: Response, user_id: str) -> str:
         token = auth.new_token()
@@ -135,9 +163,12 @@ def create_app(
         """Create the first admin. Only allowed from the PC itself, and only once."""
         if not settings.auth_enabled:
             raise HTTPException(400, "Auth is disabled (AUTH_MODE=none)")
+        check_limit("(setup)", request)
         if db.count_users() > 0:
+            limiter.failed("(setup)", client_address(request))
             raise HTTPException(409, "Already set up")
         if request.client and request.client.host not in LOCALHOSTS:
+            limiter.failed("(setup)", client_address(request))
             raise HTTPException(
                 403,
                 "First-time setup must be done on the host PC, or run: "
@@ -150,12 +181,16 @@ def create_app(
         return {"username": body.username, "is_admin": True}
 
     @app.post("/api/auth/login")
-    async def login(body: LoginBody, response: Response):
+    async def login(body: LoginBody, request: Request, response: Response):
         if not settings.auth_enabled:
             raise HTTPException(400, "Auth is disabled (AUTH_MODE=none)")
+        check_limit(body.username, request)
         user = db.get_user_by_name(body.username)
-        if not user or not auth.verify_password(body.password, user["password_hash"]):
+        ok = auth.verify_password(body.password, user["password_hash"] if user else dummy_hash)
+        if not (user and ok):
+            limiter.failed(body.username, client_address(request))
             raise HTTPException(401, "Invalid username or password")
+        limiter.succeeded(body.username, client_address(request))
         token = start_session(response, user["id"])
         return {"username": user["username"], "is_admin": bool(user["is_admin"]), "token": token}
 
@@ -170,6 +205,23 @@ def create_app(
     @app.get("/api/auth/me")
     async def me(user: dict = Depends(current_user)):
         return user
+
+    @app.post("/api/auth/password")
+    async def change_password(body: PasswordChangeBody, request: Request, response: Response,
+                              user: dict = Depends(current_user)):
+        """Change your own password. Signs you out everywhere else."""
+        if not settings.auth_enabled:
+            raise HTTPException(400, "Auth is disabled (AUTH_MODE=none)")
+        check_limit(user["username"], request)
+        row = db.get_user(user["id"])
+        if not auth.verify_password(body.current_password, row["password_hash"]):
+            limiter.failed(user["username"], client_address(request))
+            # 403, not 401: the web app treats 401 as "signed out"
+            raise HTTPException(403, "Current password is wrong")
+        db.update_password(user["id"], auth.hash_password(body.new_password))
+        db.delete_user_sessions(user["id"])
+        token = start_session(response, user["id"])  # stay signed in here
+        return {"ok": True, "token": token}
 
     # ---------- admin: system status (read-only) ----------
     def tuning_values() -> dict[str, str]:
@@ -241,6 +293,15 @@ def create_app(
             raise HTTPException(409, "Username taken")
         uid = db.create_user(body.username, auth.hash_password(body.password), body.is_admin)
         return {"id": uid, "username": body.username, "is_admin": body.is_admin}
+
+    @app.post("/api/admin/users/{user_id}/password")
+    async def set_user_password(user_id: str, body: PasswordSetBody, _: dict = Depends(admin_user)):
+        """Admin sets a new password for a user, e.g. a forgotten one. Signs them out everywhere."""
+        if not db.get_user(user_id):
+            raise HTTPException(404, "No such user")
+        db.update_password(user_id, auth.hash_password(body.password))
+        db.delete_user_sessions(user_id)
+        return {"ok": True}
 
     @app.delete("/api/admin/users/{user_id}")
     async def remove_user(user_id: str, admin: dict = Depends(admin_user)):

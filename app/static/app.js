@@ -367,6 +367,11 @@ async function loadUsers() {
     name.textContent = u.username + (u.is_admin ? " (admin)" : "");
     li.appendChild(name);
     if (u.id !== state.user.id) {
+      const actions = el("span", "user-actions");
+      const setPw = el("button", "link", "Set password");
+      setPw.onclick = () => openPasswordDialog(u);
+      actions.appendChild(setPw);
+      li.appendChild(actions);
       const del = document.createElement("button");
       del.className = "link";
       del.textContent = "Remove";
@@ -375,11 +380,55 @@ async function loadUsers() {
         await api(`/api/admin/users/${u.id}`, { method: "DELETE" });
         loadUsers();
       };
-      li.appendChild(del);
+      actions.appendChild(del);
     }
     ul.appendChild(li);
   }
 }
+
+// ---------- passwords ----------
+// forUser: null = change your own password; a user object = admin sets theirs.
+function openPasswordDialog(forUser = null) {
+  const f = $("pw-form");
+  f.reset();
+  f._forUser = forUser;
+  $("pw-error").textContent = "";
+  $("pw-title").textContent = forUser ? `Set password for ${forUser.username}` : "Change password";
+  $("pw-hint").textContent = forUser
+    ? "They will be signed out everywhere and must use the new password."
+    : "You'll stay signed in here; other devices are signed out.";
+  $("pw-current-row").classList.toggle("hidden", !!forUser);
+  f.elements.current.required = !forUser;
+  $("pw-dialog").showModal();
+}
+
+$("pw-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const pw = f.elements.new.value;
+  if (pw !== f.elements.repeat.value) {
+    $("pw-error").textContent = "The new passwords don't match.";
+    return;
+  }
+  try {
+    if (f._forUser) {
+      await api(`/api/admin/users/${f._forUser.id}/password`, {
+        method: "POST", body: JSON.stringify({ password: pw }),
+      });
+    } else {
+      await api("/api/auth/password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: f.elements.current.value, new_password: pw }),
+      });
+    }
+    $("pw-dialog").close();
+  } catch (err) {
+    $("pw-error").textContent = err.message;
+  }
+});
+$("pw-cancel").addEventListener("click", () => $("pw-dialog").close());
+$("password-btn").addEventListener("click", () => openPasswordDialog());
+
 $("admin-btn").addEventListener("click", () => { loadUsers(); $("admin-dialog").showModal(); });
 $("admin-close").addEventListener("click", () => $("admin-dialog").close());
 $("add-user-form").addEventListener("submit", async (e) => {

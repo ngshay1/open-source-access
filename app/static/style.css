@@ -83,6 +83,13 @@ dialog::backdrop { background: rgb(0 0 0 / 0.4); }
 .small { font-size: 13px; }
 @media (max-width: 520px) { .system-info dl { grid-template-columns: 1fr; gap: 2px; } .system-info dd { margin-bottom: 8px; } }
 
+/* ---- password dialog ---- */
+#pw-form { display: grid; gap: 10px; }
+#pw-form h2 { margin: 0; }
+#pw-form label { display: grid; gap: 4px; }
+.row-buttons { display: flex; gap: 8px; }
+#user-list .user-actions { display: flex; gap: 2px; }
+
 /* ---- long chats ---- */
 .trim-note { max-width: 820px; width: 100%; margin: 0 auto -6px; font-size: 12px; color: var(--muted); font-style: italic; }
 

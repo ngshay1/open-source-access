@@ -135,7 +135,15 @@ class Database:
         return self._exec("SELECT COUNT(*) AS n FROM users")[0]["n"]
 
     # ---- sessions ----
+    def update_password(self, user_id: str, password_hash: str) -> None:
+        self._exec("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
+
+    def delete_user_sessions(self, user_id: str) -> None:
+        """Sign a user out everywhere."""
+        self._exec("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
     def create_session(self, token: str, user_id: str, expires_at: float) -> None:
+        self._exec("DELETE FROM sessions WHERE expires_at <= ?", (time.time(),))  # tidy up
         self._exec(
             "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
             (token, user_id, expires_at),

@@ -33,6 +33,7 @@
         <div id="user-box" class="hidden">
           <span id="user-name"></span>
           <button id="admin-btn" class="link hidden">Users</button>
+          <button id="password-btn" class="link">Password</button>
           <button id="logout-btn" class="link">Sign out</button>
         </div>
       </div>
@@ -69,6 +70,25 @@
     </form>
     <p id="admin-error" class="error"></p>
     <button id="admin-close" class="link">Close</button>
+  </dialog>
+
+  <!-- Change own password, or (admin) set someone's password -->
+  <dialog id="pw-dialog">
+    <form id="pw-form" method="dialog">
+      <h2 id="pw-title">Change password</h2>
+      <p id="pw-hint" class="muted small"></p>
+      <label id="pw-current-row">Current password
+        <input name="current" type="password" autocomplete="current-password"></label>
+      <label>New password (8+ characters)
+        <input name="new" type="password" minlength="8" autocomplete="new-password" required></label>
+      <label>Repeat new password
+        <input name="repeat" type="password" minlength="8" autocomplete="new-password" required></label>
+      <p id="pw-error" class="error"></p>
+      <div class="row-buttons">
+        <button type="submit" class="primary">Save</button>
+        <button type="button" id="pw-cancel">Cancel</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Admin: system status (read-only) -->
