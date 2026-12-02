@@ -242,9 +242,13 @@ As a rule of thumb, 16 GB RAM handles 3–8B models comfortably; 32 GB+ handles 
 
 ### AMD Ryzen AI / Strix Halo setup (e.g. Corsair AI Workstation 300)
 
-The `docker-compose.yml` in this repo bundles Ollama with an NVIDIA GPU reservation, which doesn't
-apply to AMD Ryzen AI hardware (Ryzen AI Max/Max+ "Strix Halo", RDNA iGPU, XDNA NPU). Use
-[Lemonade Server](https://github.com/lemonade-sdk/lemonade) instead and run the app outside Docker:
+The base `docker-compose.yml` is set up for Ollama on NVIDIA GPUs. On AMD Ryzen AI hardware
+(Ryzen AI Max/Max+ "Strix Halo", RDNA iGPU, XDNA NPU) there are two GPU paths:
+
+- **Ollama**, installed natively, or in Docker with `docker-compose.amd.yml` (AMD's ROCm build). See the
+  [Corsair AI Workstation 300 guide](docs/corsair-ai-workstation-300.md), which also covers giving the GPU
+  enough memory. That step matters for both paths.
+- **[Lemonade Server](https://github.com/lemonade-sdk/lemonade)**, AMD's own runtime, with the app running outside Docker:
 
 1. Install Lemonade Server (Ubuntu):
    ```bash
@@ -253,13 +257,15 @@ apply to AMD Ryzen AI hardware (Ryzen AI Max/Max+ "Strix Halo", RDNA iGPU, XDNA 
    ```
    It runs as a background service; its web UI and OpenAI-compatible API come up at
    `http://localhost:13305` once installed. Use that UI (or Lemonade's own CLI/docs) to pull a model.
-2. In `.env`, point the app at it instead of Ollama:
+2. Point the app at it instead of Ollama: choose **Lemonade Server** when the installer asks
+   (see [Start automatically](#start-automatically)), or set this in `.env`:
    ```
    LLM_BASE_URL=http://localhost:13305/v1
    ```
-3. Run the app with the regular (non-Docker) steps under
-   [Quick start](#quick-start-personal-ai-pc) — skip `docker compose up`, since that stack is
-   Ollama/NVIDIA-specific.
+   Then set `DEFAULT_MODEL` to the model name Lemonade shows. If Lemonade is running, the installer lists
+   its models for you.
+3. Run the app with the installer, or with the regular (non-Docker) steps under
+   [Quick start](#quick-start-personal-ai-pc). Skip `docker compose up`, which runs Ollama instead.
 
 NPU (XDNA) acceleration on Linux needs a separate driver + FastFlowLM setup and is newer/more manual
 than the GPU path — check Lemonade's own Linux docs for current status before relying on it.
