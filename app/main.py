@@ -245,6 +245,13 @@ def create_app(
             "HARDWARE_PROFILE": settings.hardware_profile,
         }
 
+    def backup_status() -> dict:
+        from . import backup
+
+        found = backup.list_backups(settings.backup_dir)
+        return {"dir": str(settings.backup_dir), "count": len(found),
+                "last": found[0].created if found else None, "keep": settings.backup_keep}
+
     @app.get("/api/admin/system")
     async def system_info(_: dict = Depends(admin_user)):
         if not hardware:
@@ -282,6 +289,7 @@ def create_app(
                          "unified_memory": hw.unified,
                          "nvidia_vram_gb": round(hw.nvidia_vram / wizard.GB) if hw.nvidia_vram else None,
                          "amd_gpu_gb": round(sum(gpu) / wizard.GB) if gpu else None},
+            "backups": backup_status(),
             "how_to_change": "Re-run the installer (it asks again), or run: python -m app.cli setup "
                              "- then restart the app.",
         }

@@ -491,6 +491,14 @@ async function loadSystem() {
   row("Model program", info.runtime.label, info.runtime.url);
   row("Models", `Chat: ${info.models.chat}`, `Document search: ${info.models.embedding || "keyword only"}`);
   row("Who can connect", info.access.label, `${info.access.host}:${info.access.port}`);
+  const b = info.backups;
+  if (b.last) {
+    const ageDays = (Date.now() / 1000 - b.last) / 86400;
+    row("Backups", `Last: ${new Date(b.last * 1000).toLocaleString()}${ageDays > 2 ? " (over 2 days ago!)" : ""}`,
+        `${b.count} kept (keeps ${b.keep}) in ${b.dir}`);
+  } else {
+    row("Backups", "None yet", `Run "python -m app.cli backup", or re-run the installer to schedule daily backups. Folder: ${b.dir}`);
+  }
   if (info.https.enabled) {
     const dd = row("HTTPS", `On · certificate valid until ${info.https.expires || "?"}`,
       `Covers: ${(info.https.names || []).join(", ")}\nCA fingerprint (SHA-256): ${info.https.ca_fingerprint || "?"}`);

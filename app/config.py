@@ -48,6 +48,13 @@ class Settings:
     https: bool = False
     # Extra names for the HTTPS certificate, e.g. "ai.office.lan" (comma-separated).
     tls_hostnames: tuple[str, ...] = ()
+    # Where backups go (default: DATA_DIR/backups) and how many to keep.
+    backup_dir_setting: str = ""
+    backup_keep: int = 7
+
+    @property
+    def backup_dir(self) -> Path:
+        return Path(self.backup_dir_setting) if self.backup_dir_setting else self.data_dir / "backups"
     # Name of the hardware profile chosen at setup (deploy/profiles/<name>); informational.
     hardware_profile: str = ""
 
@@ -93,5 +100,7 @@ def load_settings(env_file: str | None = ".env") -> Settings:
         context_tokens=max(1024, int(e("CONTEXT_TOKENS", "4096"))),
         https=e("HTTPS", "off").strip().lower() in ("on", "true", "1", "yes"),
         tls_hostnames=tuple(h.strip() for h in e("TLS_HOSTNAMES", "").split(",") if h.strip()),
+        backup_dir_setting=e("BACKUP_DIR", ""),
+        backup_keep=max(1, int(e("BACKUP_KEEP", "7"))),
         hardware_profile=e("HARDWARE_PROFILE", ""),
     )
