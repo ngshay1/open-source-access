@@ -64,6 +64,33 @@ dialog::backdrop { background: rgb(0 0 0 / 0.4); }
 #add-user-form { display: grid; gap: 8px; }
 .inline { display: flex; gap: 6px; align-items: center; }
 
+/* ---- system panel ---- */
+.status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.status-row .link { font-size: 13px; padding: 2px 4px; }
+.system-info dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+.system-info dt { color: var(--muted); }
+.system-info dd { margin: 0; overflow-wrap: anywhere; }
+.system-info .note { font-size: 13px; color: var(--muted); }
+.system-info .tip { font-size: 13px; margin-top: 4px; padding: 6px 10px; border-radius: 8px; background: var(--user); }
+.system-actions { display: flex; gap: 8px; margin: 16px 0 8px; flex-wrap: wrap; }
+.check-list { list-style: none; padding: 0; margin: 0; max-height: 40vh; overflow-y: auto; }
+.check-list li { display: grid; grid-template-columns: 56px 1fr; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+.check-list .pill { font-size: 11px; text-align: center; border-radius: 999px; padding: 2px 0; height: fit-content; border: 1px solid var(--border); color: var(--muted); }
+.check-list .pill.ok { color: #22a06b; border-color: #22a06b; }
+.check-list .pill.warn { color: #b7791f; border-color: #b7791f; }
+.check-list .pill.FAIL { color: var(--error); border-color: var(--error); }
+.check-list .detail { white-space: pre-wrap; color: var(--muted); font-size: 13px; }
+.small { font-size: 13px; }
+@media (max-width: 520px) { .system-info dl { grid-template-columns: 1fr; gap: 2px; } .system-info dd { margin-bottom: 8px; } }
+
+/* ---- reasoning models ---- */
+.thinking { max-width: 820px; width: 100%; margin: 0 auto -6px; font-size: 13px; color: var(--muted); }
+.thinking summary { cursor: pointer; user-select: none; }
+.thinking[open] summary { animation: pulse 1.6s ease-in-out infinite; }
+.thinking.done summary { animation: none; }
+.thinking-body { white-space: pre-wrap; border-left: 2px solid var(--border); padding: 4px 0 4px 12px; margin-top: 6px; max-height: 220px; overflow-y: auto; }
+@keyframes pulse { 50% { opacity: 0.55; } }
+
 /* ---- documents ---- */
 #docs-btn { text-align: left; }
 .toggle { font-size: 14px; white-space: nowrap; }

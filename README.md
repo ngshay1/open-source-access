@@ -23,6 +23,7 @@ without changing any code.
 ## Features
 
 - Chat UI with streaming responses, a model picker, a stop button and saved conversations
+- Works with **reasoning models** (gpt-oss, Qwen3, DeepSeek-R1): their thinking shows in a collapsible box above the answer
 - **Document Q&A:** upload PDF, Word, text, Markdown or CSV files and ask questions about them.
   Answers cite their sources, and each citation opens the original file at the right PDF page.
 - Two modes: `AUTH_MODE=none` (personal PC, no login) or `AUTH_MODE=local` (user accounts)
@@ -94,6 +95,110 @@ docker compose exec app python -m app.cli create-user admin --admin
 > The app prints a warning when this happens. For access beyond your office LAN, put it behind
 > a VPN (Tailscale/WireGuard) or an HTTPS reverse proxy (Caddy). Don't expose port 8000 directly.
 
+## Start automatically
+
+Run the app in the background so it starts on its own. Use the setup for your OS below.
+Re-running an installer upgrades the app and keeps your `.env` and `data/`
+(users, chats and documents). See [Choosing an OS](#choosing-an-os) if you're unsure which to use.
+
+**The installers ask three questions**, and recommend answers for this PC:
+
+1. **Hardware profile.** This sets the model and how many people it serves at once. The installer
+   detects your memory and suggests a profile:
+
+   | Profile | For | Chat model |
+   |---|---|---|
+   | `default` | Almost any PC | `llama3.2:3b` |
+   | `small` | 16 GB AI laptops, 8 GB graphics cards | `qwen3:8b` |
+   | `medium` | 32 GB shared memory, 16–24 GB graphics cards | `gpt-oss:20b` |
+   | `large` | 64 GB shared memory (e.g. Ryzen AI Max 385), 32–48 GB graphics cards | `qwen3:30b` |
+   | `ai-workstation-300` | 128 GB shared memory: [Corsair AI Workstation 300](docs/corsair-ai-workstation-300.md) | `gpt-oss:120b` |
+
+2. **Model program:** Ollama, LM Studio, Lemonade Server, or another OpenAI-compatible URL. If the program
+   is running, the installer lists its installed models, because LM Studio and Lemonade name models
+   differently from Ollama.
+3. **Who can connect:** just this PC (no login), or the office network (with logins).
+
+To answer without questions, e.g. for scripted installs, use `--profile`, `--runtime` and `--access` on Linux,
+or `-HardwareProfile`, `-Runtime` and `-Access` on Windows. Re-run the installer, or run
+`python -m app.cli setup`, to change the answers later. `default` switches everything back. Profiles change
+only model and performance settings. Your API keys, system prompt and other edits are kept, and the old
+`.env` is backed up. With Ollama, the installer also applies the profile's Ollama settings (context length,
+parallel requests, keep-alive). It only restarts Ollama when those settings change.
+
+Admins can see the current setup, the recommended profile and a health check in the web app under
+**System**, at the bottom of the sidebar.
+
+**Check an install** with `python -m app.cli doctor`. It tests the model server, the chat and embedding
+models (including a real generation, with speed), the port, the data folder and GPU memory, and says
+what to fix.
+
+### Linux (systemd), recommended for a dedicated office server
+
+```bash
+sudo deploy/linux/install.sh
+```
+
+The installer:
+
+- installs to `/opt/open-source-access`
+- runs the app as a locked-down `osa` system account that can only write to `data/`
+- starts the app on boot, after Ollama if Ollama is installed as a service
+- restarts the app if it crashes
+- waits until the app responds before reporting success
+
+| Task | Command |
+|---|---|
+| Change settings | `sudo nano /opt/open-source-access/.env`, then `sudo systemctl restart open-source-access` |
+| Logs | `journalctl -u open-source-access -f` |
+| Add a user | `cd /opt/open-source-access && sudo -u osa .venv/bin/python -m app.cli create-user alice` |
+| Upgrade | `git pull`, then `sudo deploy/linux/install.sh` again |
+| Remove (keeps data) | `sudo deploy/linux/install.sh --uninstall` |
+
+`INSTALL_DIR`, `SERVICE_USER` and `PYTHON` can be overridden with environment variables. On Ubuntu, install
+`python3-venv` first. If you use `ufw`, allow your LAN, e.g.
+`sudo ufw allow from 192.168.0.0/16 to any port 8000 proto tcp`.
+
+### Windows (Task Scheduler)
+
+**Personal AI PC (start when you sign in):** double-click `deploy\windows\install.cmd`. This needs no admin
+rights. The app runs in the background with no window, and logs go to `data\server.log`.
+
+**Office machine (start at boot, before anyone signs in):** run this from an *administrator* PowerShell:
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -AtStartup -WithOllama -OpenFirewall
+```
+
+- `-AtStartup` runs the app at boot under your account, without storing your password.
+- `-WithOllama` also starts Ollama at boot. The Ollama app normally only starts when someone signs in.
+- `-OpenFirewall` lets other PCs connect. It applies to private and domain networks only, not public Wi-Fi.
+  Choose "office network" in setup too, or add `-Access network`.
+
+| Task | How |
+|---|---|
+| Change settings | Edit `.env`, then re-run the installer to restart |
+| Stop / start | Task Scheduler → *Open Source Access*, or `Stop-ScheduledTask "Open Source Access"` |
+| Remove (keeps data) | Double-click `deploy\windows\uninstall.cmd`. Use an admin PowerShell if you used `-AtStartup` |
+
+You need Python 3.10+ from [python.org](https://www.python.org/downloads/). Tick *Add python.exe to PATH*
+when installing it.
+
+### Choosing an OS
+
+| Situation | Recommendation |
+|---|---|
+| Someone's everyday AI laptop (Intel Core Ultra, AMD Ryzen AI, Snapdragon X) | **Windows 11**, which has the most complete NPU drivers. Run Ollama natively, not in Docker |
+| Snapdragon / Arm PCs | **Windows 11**. Linux NPU support for these chips is minimal |
+| Dedicated server for the office | **Ubuntu LTS** with the systemd service or Docker Compose. It runs headless with automatic updates and has good NVIDIA/AMD/Intel GPU support |
+| Quiet, efficient office box | **Mac mini (Apple Silicon)**. Run Ollama and the app natively, because Docker on macOS can't use the GPU |
+
+RAM matters more than the OS: 16 GB handles 3–8B models, 32 GB handles 14B-class models, and 64 GB+ gives
+headroom for several users.
+
+**AMD Ryzen AI Max machines** (Strix Halo, e.g. the Corsair AI Workstation 300) work well with either OS.
+Windows 11 is the simplest. On Linux, raise the GPU memory limit first. The
+[setup guide](docs/corsair-ai-workstation-300.md) covers both.
+
 ## Document Q&A
 
 1. Click **Documents** in the sidebar (or drag files onto the window) and upload your files.
@@ -137,9 +242,13 @@ As a rule of thumb, 16 GB RAM handles 3–8B models comfortably; 32 GB+ handles 
 
 ### AMD Ryzen AI / Strix Halo setup (e.g. Corsair AI Workstation 300)
 
-The `docker-compose.yml` in this repo bundles Ollama with an NVIDIA GPU reservation, which doesn't
-apply to AMD Ryzen AI hardware (Ryzen AI Max/Max+ "Strix Halo", RDNA iGPU, XDNA NPU). Use
-[Lemonade Server](https://github.com/lemonade-sdk/lemonade) instead and run the app outside Docker:
+The base `docker-compose.yml` is set up for Ollama on NVIDIA GPUs. On AMD Ryzen AI hardware
+(Ryzen AI Max/Max+ "Strix Halo", RDNA iGPU, XDNA NPU) there are two GPU paths:
+
+- **Ollama**, installed natively, or in Docker with `docker-compose.amd.yml` (AMD's ROCm build). See the
+  [Corsair AI Workstation 300 guide](docs/corsair-ai-workstation-300.md), which also covers giving the GPU
+  enough memory. That step matters for both paths.
+- **[Lemonade Server](https://github.com/lemonade-sdk/lemonade)**, AMD's own runtime, with the app running outside Docker:
 
 1. Install Lemonade Server (Ubuntu):
    ```bash
@@ -148,13 +257,15 @@ apply to AMD Ryzen AI hardware (Ryzen AI Max/Max+ "Strix Halo", RDNA iGPU, XDNA 
    ```
    It runs as a background service; its web UI and OpenAI-compatible API come up at
    `http://localhost:13305` once installed. Use that UI (or Lemonade's own CLI/docs) to pull a model.
-2. In `.env`, point the app at it instead of Ollama:
+2. Point the app at it instead of Ollama: choose **Lemonade Server** when the installer asks
+   (see [Start automatically](#start-automatically)), or set this in `.env`:
    ```
    LLM_BASE_URL=http://localhost:13305/v1
    ```
-3. Run the app with the regular (non-Docker) steps under
-   [Quick start](#quick-start-personal-ai-pc) — skip `docker compose up`, since that stack is
-   Ollama/NVIDIA-specific.
+   Then set `DEFAULT_MODEL` to the model name Lemonade shows. If Lemonade is running, the installer lists
+   its models for you.
+3. Run the app with the installer, or with the regular (non-Docker) steps under
+   [Quick start](#quick-start-personal-ai-pc). Skip `docker compose up`, which runs Ollama instead.
 
 NPU (XDNA) acceleration on Linux needs a separate driver + FastFlowLM setup and is newer/more manual
 than the GPU path — check Lemonade's own Linux docs for current status before relying on it.
@@ -168,7 +279,7 @@ All endpoints are under `/api`. When auth is on, send the session cookie or `Aut
 |---|---|---|
 | GET | `/api/health` | App status, whether the model server is reachable, and the queue length |
 | GET | `/api/models` | Models installed in the runtime |
-| POST | `/api/chat` | `{message, conversation_id?, model?, temperature?, use_documents?, document_ids?}`. Returns a Server-Sent Events stream of `meta`, `sources` (when `use_documents` is set), `token`, then `done` or `error` events |
+| POST | `/api/chat` | `{message, conversation_id?, model?, temperature?, use_documents?, document_ids?}`. Returns a Server-Sent Events stream of `meta`, `sources` (when `use_documents` is set), `reasoning` (thinking models), `token`, then `done` or `error` events |
 | GET/POST | `/api/documents` | List documents, or upload one (multipart `file`, optional `shared`) |
 | DELETE | `/api/documents/{id}` | Delete a document (owner, or an admin) |
 | GET | `/api/documents/{id}/file` | Download or view the original file |
@@ -191,7 +302,9 @@ The tests use a fake model server, so they don't need a GPU or a downloaded mode
 
 Layout: `app/config.py` (settings), `app/llm.py` (model runtime client + queue), `app/db.py` (SQLite),
 `app/auth.py` (password hashing/tokens), `app/documents.py` (text extraction + chunking),
-`app/rag.py` (indexing + hybrid search), `app/main.py` (routes), `app/cli.py` (admin CLI), `app/static/` (UI).
+`app/rag.py` (indexing + hybrid search), `app/main.py` (routes), `app/cli.py` (admin CLI), `app/static/` (UI),
+`app/doctor.py` (install checks), `deploy/` (Linux service and Windows startup installers, plus hardware
+profiles in `deploy/profiles/`), `docs/` (hardware guides).
 
 ## Roadmap
 

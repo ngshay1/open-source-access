@@ -11,12 +11,15 @@ def _load_dotenv(path: Path) -> None:
     """Minimal .env loader so we don't need python-dotenv. Real env vars win."""
     if not path.is_file():
         return
+    values: dict[str, str] = {}
     for line in path.read_text().splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        values[key.strip()] = value.strip().strip('"').strip("'")  # later lines win
+    for key, value in values.items():
+        os.environ.setdefault(key, value)
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,8 @@ class Settings:
     chunk_size: int = 1000
     chunk_overlap: int = 150
     max_upload_mb: int = 25
+    # Name of the hardware profile chosen at setup (deploy/profiles/<name>); informational.
+    hardware_profile: str = ""
 
     @property
     def upload_dir(self) -> Path:
@@ -78,4 +83,5 @@ def load_settings(env_file: str | None = ".env") -> Settings:
         chunk_size=max(200, int(e("CHUNK_SIZE", "1000"))),
         chunk_overlap=max(0, int(e("CHUNK_OVERLAP", "150"))),
         max_upload_mb=max(1, int(e("MAX_UPLOAD_MB", "25"))),
+        hardware_profile=e("HARDWARE_PROFILE", ""),
     )

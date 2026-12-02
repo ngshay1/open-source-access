@@ -14,6 +14,64 @@ from collections.abc import AsyncIterator
 import httpx
 
 
+class ThinkSplitter:
+    """Separates inline <think>...</think> reasoning (Qwen3, DeepSeek-R1 and
+    others, when the server doesn't split it out itself) from the answer.
+    Handles tags split across streamed chunks. Only a <think> at the start of
+    the reply counts, so an answer that *mentions* the tag isn't mangled."""
+
+    OPEN, CLOSE = "<think>", "</think>"
+
+    def __init__(self) -> None:
+        self.inside = False
+        self.answer_started = False
+        self.had_think = False
+        self.buf = ""
+
+    def feed(self, text: str) -> list[tuple[str, str]]:
+        self.buf += text
+        out: list[tuple[str, str]] = []
+        while self.buf:
+            if not self.inside and self.answer_started:
+                out.append(("content", self.buf))
+                self.buf = ""
+                break
+            tag = self.CLOSE if self.inside else self.OPEN
+            if not self.inside:
+                stripped = self.buf.lstrip()
+                if stripped and not (tag.startswith(stripped) or stripped.startswith(tag)):
+                    self.answer_started = True  # the answer itself has begun
+                    if self.had_think:
+                        self.buf = stripped  # drop blank lines between thinking and answer
+                    continue
+                if stripped.startswith(tag):
+                    self.buf = stripped[len(tag):]
+                    self.inside = True
+                    continue
+                break  # only whitespace or a partial "<thi" so far: wait for more
+            i = self.buf.find(tag)
+            if i >= 0:
+                if i:
+                    out.append(("reasoning", self.buf[:i]))
+                self.buf = self.buf[i + len(tag):]
+                self.inside = False
+                self.had_think = True
+                continue
+            keep = next((k for k in range(min(len(tag) - 1, len(self.buf)), 0, -1)
+                         if tag.startswith(self.buf[-k:])), 0)
+            emit, self.buf = self.buf[: len(self.buf) - keep], self.buf[len(self.buf) - keep:]
+            if emit:
+                out.append(("reasoning", emit))
+            break
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        rest, self.buf = self.buf, ""
+        if not rest:
+            return []
+        return [("reasoning" if self.inside else "content", rest)]
+
+
 class LLMError(RuntimeError):
     pass
 
@@ -80,8 +138,14 @@ class LLMClient:
 
     async def stream_chat(
         self, model: str, messages: list[dict], **options
-    ) -> AsyncIterator[str]:
-        """Yield text chunks as the model generates them."""
+    ) -> AsyncIterator[tuple[str, str]]:
+        """Yield ("content" | "reasoning", text) chunks as the model generates.
+
+        "reasoning" is the thinking that reasoning models (gpt-oss, Qwen3,
+        DeepSeek-R1...) do before answering. Servers send it as
+        `delta.reasoning_content` (llama.cpp, LM Studio, Lemonade, vLLM),
+        `delta.reasoning` (Ollama) or inline <think> tags."""
+        splitter = ThinkSplitter()
         self.waiting += 1
         try:
             await asyncio.wait_for(self._slots.acquire(), self._queue_timeout)
@@ -106,10 +170,17 @@ class LLMClient:
                     except json.JSONDecodeError:
                         continue
                     choices = chunk.get("choices") or []
-                    if choices:
-                        text = (choices[0].get("delta") or {}).get("content")
-                        if text:
-                            yield text
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    thinking = delta.get("reasoning_content") or delta.get("reasoning")
+                    if thinking:
+                        yield ("reasoning", thinking)
+                    if delta.get("content"):
+                        for part in splitter.feed(delta["content"]):
+                            yield part
+                for part in splitter.flush():
+                    yield part
         except httpx.HTTPError as exc:
             raise LLMError(f"Model server unreachable: {exc}") from exc
         finally:

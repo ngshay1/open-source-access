@@ -155,16 +155,30 @@ async function loadModels() {
   const sel = $("model-select");
   try {
     const { models, default: def } = await api("/api/models");
+    // Embedding models (used for document search) can't chat; keep them out of the picker.
+    const chat = models.filter((m) => !/embed|bge-|e5-|minilm/i.test(m));
     sel.innerHTML = "";
-    const list = models.includes(def) ? models : [def, ...models];
-    for (const m of list) sel.add(new Option(m, m, false, m === def));
-    setStatus(true, `${models.length} model(s) available`);
+    for (const m of chat) sel.add(new Option(m, m));
+    const saved = store.get("model");
+    // Prefer the user's last choice, then the configured default, then whatever is installed.
+    const pick = [saved, def].find((m) => m && chat.includes(m)) || chat[0];
+    if (pick) sel.value = pick;
+    if (!chat.length) {
+      sel.add(new Option(def));
+      setStatus(false, "No chat models installed");
+    } else if (!chat.includes(def)) {
+      setStatus(true, `${chat.length} model(s); default ${def} not installed`);
+    } else {
+      setStatus(true, `${chat.length} model(s) available`);
+    }
   } catch (err) {
     sel.innerHTML = "";
     sel.add(new Option(state.config.default_model));
     setStatus(false, "Model server offline");
   }
 }
+
+$("model-select").addEventListener("change", (e) => store.set("model", e.target.value));
 
 function setStatus(ok, text) {
   const s = $("server-status");
@@ -232,6 +246,15 @@ async function send(text) {
   const out = addMessage("assistant", "");
   out.classList.add("cursor");
   let reply = "";
+  let thinking = null; // { box, body, started } while a reasoning model thinks
+  const finishThinking = () => {
+    if (!thinking || thinking.done) return;
+    thinking.done = true;
+    thinking.box.open = false;
+    thinking.box.classList.add("done");
+    const secs = Math.max(1, Math.round((Date.now() - thinking.started) / 1000));
+    thinking.box.querySelector("summary").textContent = `Thought for ${secs}s`;
+  };
   state.controller = new AbortController();
   setBusy(true);
   try {
@@ -269,7 +292,20 @@ async function send(text) {
           state.conversationId = ev.conversation_id;
         } else if (ev.type === "sources") {
           setSources(out, ev.sources);
+        } else if (ev.type === "reasoning") {
+          if (!thinking) {
+            const box = document.createElement("details");
+            box.className = "thinking";
+            box.open = true;
+            box.innerHTML = "<summary>Thinking…</summary><div class=\"thinking-body\"></div>";
+            out.before(box);
+            thinking = { box, body: box.querySelector(".thinking-body"), started: Date.now() };
+          }
+          thinking.body.textContent += ev.text;
+          thinking.body.scrollTop = thinking.body.scrollHeight;
+          scrollDown();
         } else if (ev.type === "token") {
+          finishThinking();
           reply += ev.text;
           renderText(out, reply);
           scrollDown();
@@ -284,6 +320,7 @@ async function send(text) {
       out.textContent = (reply ? reply + "\n\n" : "") + "⚠ " + err.message;
     }
   } finally {
+    finishThinking();
     out.classList.remove("cursor");
     state.controller = null;
     setBusy(false);
@@ -359,6 +396,91 @@ $("add-user-form").addEventListener("submit", async (e) => {
     $("admin-error").textContent = err.message;
   }
 });
+
+// ---------- admin: system status ----------
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+async function loadSystem() {
+  const box = $("system-info");
+  box.innerHTML = '<p class="muted">Loading…</p>';
+  let info;
+  try {
+    info = await api("/api/admin/system");
+  } catch (err) {
+    box.innerHTML = "";
+    box.appendChild(el("p", "error", err.message));
+    return;
+  }
+  const dl = el("dl");
+  const row = (label, value, note) => {
+    dl.appendChild(el("dt", "", label));
+    const dd = el("dd", "", value);
+    if (note) dd.appendChild(el("div", "note", note));
+    dl.appendChild(dd);
+    return dd;
+  };
+  const p = info.profile;
+  const profDd = row("Setup",
+    p ? p.title : "Custom settings",
+    p ? p.summary : "These settings don't match a hardware profile (edited by hand).");
+  if (info.recommended && (!p || p.name !== info.recommended.name)) {
+    profDd.appendChild(el("div", "tip", `Recommended for this hardware: ${info.recommended.title}`));
+  }
+  row("Hardware", info.hardware.description,
+      info.hardware.amd_gpu_gb ? `GPU can use ${info.hardware.amd_gpu_gb} GB` : "");
+  row("Model program", info.runtime.label, info.runtime.url);
+  row("Models", `Chat: ${info.models.chat}`, `Document search: ${info.models.embedding || "keyword only"}`);
+  row("Who can connect", info.access.label, `${info.access.host}:${info.access.port}`);
+  row("Capacity", `${info.performance.max_concurrent_generations} answer(s) at once`,
+      `${info.performance.queued_requests} waiting now · ${info.performance.rag_top_k} excerpts per document question · uploads up to ${info.performance.max_upload_mb} MB`);
+  box.innerHTML = "";
+  box.appendChild(dl);
+  $("system-hint").textContent = "To change the setup: " + info.how_to_change;
+}
+
+async function runChecks(speed) {
+  const list = $("check-list");
+  const buttons = [$("check-btn"), $("speed-btn")];
+  buttons.forEach((b) => (b.disabled = true));
+  list.innerHTML = "";
+  list.appendChild(el("li", "muted", speed ? "Running checks and a speed test…" : "Running checks…"));
+  try {
+    const res = await api("/api/admin/system/check", {
+      method: "POST",
+      body: JSON.stringify({ speed_test: speed }),
+    });
+    list.innerHTML = "";
+    for (const c of res.checks) {
+      const li = el("li");
+      li.appendChild(el("span", `pill ${c.status}`, c.status === "FAIL" ? "problem" : c.status));
+      const body = el("div");
+      body.appendChild(el("div", "", c.title));
+      if (c.detail) body.appendChild(el("div", "detail", c.detail));
+      li.appendChild(body);
+      list.appendChild(li);
+    }
+  } catch (err) {
+    list.innerHTML = "";
+    list.appendChild(el("li", "error", err.message));
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+$("system-btn").addEventListener("click", () => {
+  $("check-list").innerHTML = "";
+  loadSystem();
+  $("system-dialog").showModal();
+  document.querySelector(".sidebar").classList.remove("open");
+});
+$("system-close").addEventListener("click", () => $("system-dialog").close());
+$("check-btn").addEventListener("click", () => runChecks(false));
+$("speed-btn").addEventListener("click", () => runChecks(true));
 
 // ---------- documents ----------
 function fmtSize(n) {
@@ -503,6 +625,7 @@ async function startApp() {
   $("file-input").accept = state.config.document_types.join(",");
   $("doc-types").textContent = `Supported: ${state.config.document_types.join(" ")} (max ${state.config.max_upload_mb} MB).`;
   $("share-box").classList.toggle("hidden", !(state.config.auth_mode === "local" && state.user.is_admin));
+  $("system-btn").classList.toggle("hidden", !state.user.is_admin);
   $("use-docs").checked = store.get("useDocs") === "1";
   await Promise.all([loadModels(), loadConversations(), loadDocuments()]);
   $("input").focus();

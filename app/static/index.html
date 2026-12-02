@@ -26,7 +26,10 @@
       <ul id="conv-list"></ul>
       <button id="docs-btn">📄 Documents <span id="doc-count" class="muted"></span></button>
       <div class="sidebar-foot">
-        <div id="server-status" class="status">Checking model server…</div>
+        <div class="status-row">
+          <div id="server-status" class="status">Checking model server…</div>
+          <button id="system-btn" class="link hidden">System</button>
+        </div>
         <div id="user-box" class="hidden">
           <span id="user-name"></span>
           <button id="admin-btn" class="link hidden">Users</button>
@@ -66,6 +69,19 @@
     </form>
     <p id="admin-error" class="error"></p>
     <button id="admin-close" class="link">Close</button>
+  </dialog>
+
+  <!-- Admin: system status (read-only) -->
+  <dialog id="system-dialog" class="wide">
+    <h2>System</h2>
+    <div id="system-info" class="system-info"><p class="muted">Loading…</p></div>
+    <div class="system-actions">
+      <button id="check-btn">Run checks</button>
+      <button id="speed-btn" title="Generates a short answer to measure speed. Briefly uses the model while people may be chatting.">Run speed test</button>
+    </div>
+    <ul id="check-list" class="check-list"></ul>
+    <p class="muted small" id="system-hint"></p>
+    <button id="system-close" class="link">Close</button>
   </dialog>
 
   <!-- Documents library -->
