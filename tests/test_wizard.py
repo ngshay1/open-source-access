@@ -96,8 +96,8 @@ def test_scripted_setup_and_switch_back_to_default(env):
 def test_runtime_choices(env):
     wizard.run_setup(env, Choices(runtime="lemonade"), interactive_mode=False, out=lambda s: None)
     v = wizard.read_env(env)
-    assert v["LLM_BASE_URL"] == "http://localhost:8000/api/v1"
-    assert v["PORT"] == "8080"  # moved out of Lemonade's way
+    assert v["LLM_BASE_URL"] == "http://localhost:13305/v1"
+    assert v["PORT"] == "8000"  # Lemonade uses 13305, so no clash
     assert wizard.ollama_settings(env) is None  # not Ollama: installers leave Ollama alone
 
     wizard.run_setup(env, Choices(runtime="lmstudio"), interactive_mode=False, out=lambda s: None)
@@ -107,6 +107,11 @@ def test_runtime_choices(env):
     assert wizard.read_env(env)["LLM_BASE_URL"] == "http://gpu-box:8000/v1"
     assert wizard.runtime_of("http://gpu-box:8000/v1") == "custom"
     assert wizard.runtime_of("http://192.168.1.5:11434/v1") == "ollama"
+    assert wizard.runtime_of("http://localhost:8000/api/v1") == "lemonade"  # older Lemonade
+    # A model server on the app's own port moves the app to 8080
+    wizard.run_setup(env, Choices(runtime="custom", base_url="http://localhost:8000/v1"),
+                     interactive_mode=False, out=lambda s: None)
+    assert wizard.read_env(env)["PORT"] == "8080"
 
 
 @pytest.mark.parametrize("choices,msg", [
@@ -188,7 +193,7 @@ def test_interactive_runtime_offline(env):
     wizard.run_setup(env, Choices(), interactive_mode=True, input_fn=fake_input, out=out.append,
                      hw=WS300, transport=httpx.MockTransport(down))
     assert "Couldn't reach" in "\n".join(out)
-    assert wizard.read_env(env)["PORT"] == "8080"
+    assert wizard.read_env(env)["LLM_BASE_URL"] == "http://localhost:13305/v1"
 
 
 def test_interactive_rerun_can_keep_or_change(env):

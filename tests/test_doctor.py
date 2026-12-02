@@ -77,7 +77,7 @@ async def test_unreachable_server(tmp_path):
 
 @pytest.mark.anyio
 async def test_port_conflicts(tmp_path):
-    # Another program (e.g. Lemonade Server) already listens on the app's port.
+    # Another program already listens on the app's port.
     with socket.socket() as busy:
         busy.bind(("127.0.0.1", 0))
         busy.listen()
@@ -90,7 +90,7 @@ async def test_port_conflicts(tmp_path):
         r = await check(settings(tmp_path, port=port), server(), generate=False, port_transport=us)
         assert statuses(r)[f"The app is already running on port {port}"] == "ok"
     # Model server configured on the app's own port
-    s = settings(tmp_path, port=8000, llm_base_url="http://localhost:8000/api/v1")
+    s = settings(tmp_path, port=8000, llm_base_url="http://localhost:8000/v1")
     r = await check(s, server(), generate=False)
     assert statuses(r)["LLM_BASE_URL points at this app's own port"] == "FAIL"
 

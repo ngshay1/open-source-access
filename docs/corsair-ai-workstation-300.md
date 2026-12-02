@@ -61,8 +61,7 @@ collapsible "Thinking…" box above the answer. The thinking isn't saved in the 
    ```powershell
    .venv\Scripts\python -m app.cli doctor
    ```
-6. Open **http://127.0.0.1:8000** and create the admin account. The port is 8080 if you chose
-   Lemonade Server, which uses 8000 itself.
+6. Open **http://127.0.0.1:8000** and create the admin account.
 
 ## Setup on Linux (Ubuntu LTS, for a dedicated server)
 
@@ -139,9 +138,10 @@ Ollama is the easiest choice. These also work, because the app uses the standard
 - **LM Studio** (Windows, Vulkan or ROCm builds of llama.cpp, often the fastest on Windows). Start its
   server, then choose it in setup. Setup lists the models LM Studio has installed, because its names
   differ from Ollama's.
-- **Lemonade Server** (AMD's runtime, which can also use the NPU for small models). Choose it in setup.
-  The app then moves to port 8080, because Lemonade uses 8000. The installers' Ollama settings don't
-  apply to it.
+- **Lemonade Server** (AMD's runtime, which can also use the NPU for small models). Install it (see
+  [AMD Ryzen AI / Strix Halo setup](../README.md#amd-ryzen-ai--strix-halo-setup-eg-corsair-ai-workstation-300)),
+  then choose it in setup: it serves the API at `http://localhost:13305/v1`. Pull models from its web UI.
+  The installers' Ollama settings don't apply to it.
 
 ## Troubleshooting
 
@@ -149,6 +149,6 @@ Ollama is the easiest choice. These also work, because the app uses the standard
 |---|---|
 | `doctor` shows under 10 tokens/s | The model is running on the CPU. Give the GPU more memory (Windows step 1 / Linux steps 1–2), or use a smaller model |
 | The first answer takes 30+ seconds | The model is loading from disk. It stays loaded for 24 h with the profile |
-| "Port 8000 is used by another program" | Another app, often Lemonade Server, has the port. Set `PORT=8080` in `.env` and re-run the installer |
+| "Port 8000 is used by another program" | Another app has the port. Set `PORT=8080` in `.env` and re-run the installer |
 | Answers ignore your documents | The model's context window is too small. Check `OLLAMA_CONTEXT_LENGTH` took effect (restart Ollama) |
 | "Thinking…" never finishes | The reasoning model used up its whole budget thinking. Ask a more specific question or switch to `gpt-oss:20b` |

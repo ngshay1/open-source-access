@@ -31,7 +31,7 @@ GB = 1024**3
 RUNTIMES = {
     "ollama": ("Ollama", "http://localhost:11434/v1"),
     "lmstudio": ("LM Studio", "http://localhost:1234/v1"),
-    "lemonade": ("Lemonade Server (AMD)", "http://localhost:8000/api/v1"),
+    "lemonade": ("Lemonade Server (AMD)", "http://localhost:13305/v1"),
 }
 ACCESS = {
     "this-pc": ("Just this PC (no login)", {"HOST": "127.0.0.1", "AUTH_MODE": "none"}),
@@ -210,8 +210,10 @@ def runtime_of(base_url: str) -> str:
     for key, (_, url) in RUNTIMES.items():
         if base_url.rstrip("/") == url:
             return key
-    port = urlsplit(base_url).port
-    return {11434: "ollama", 1234: "lmstudio"}.get(port, "custom")
+    url = urlsplit(base_url)
+    if url.path.rstrip("/") == "/api/v1":
+        return "lemonade"  # older Lemonade versions served the API under /api/v1 (port 8000)
+    return {11434: "ollama", 1234: "lmstudio", 13305: "lemonade"}.get(url.port, "custom")
 
 
 def access_of(values: dict[str, str]) -> str:
@@ -299,7 +301,7 @@ def build_changes(c: Choices, profiles: dict[str, Profile], current: dict[str, s
         url = urlsplit(changes["LLM_BASE_URL"])
         port = current.get("PORT", "8000")
         if url.hostname in LOCAL_HOSTS and str(url.port) == port:
-            changes["PORT"] = "8080"  # e.g. Lemonade Server already uses 8000
+            changes["PORT"] = "8080"  # the model server already uses the app's port
     if c.access:
         if c.access not in ACCESS:
             raise SetupError(f"Unknown access {c.access!r}. Use: {', '.join(ACCESS)}")

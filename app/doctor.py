@@ -147,9 +147,8 @@ async def _check_port(s: Settings, r: Report, transport) -> None:
             return
     except (httpx.HTTPError, ValueError):
         pass
-    hint = " Lemonade Server uses 8000 by default." if s.port == 8000 else ""
     r.fail(f"Port {s.port} is used by another program",
-           f"Set PORT=8080 (or another free port) in .env.{hint}")
+           "Set PORT=8080 (or another free port) in .env.")
 
 
 async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = None,
