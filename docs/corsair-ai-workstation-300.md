@@ -53,7 +53,7 @@ collapsible "Thinking…" box above the answer. The thinking isn't saved in the 
    Ollama, then choose who can connect. It starts the app when you sign in.
    - Office server, starting at boot. Run this from an *administrator* PowerShell; it asks no questions:
      ```powershell
-     powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -HardwareProfile ai-workstation-300 -Runtime ollama -Access network -AtStartup -WithOllama -OpenFirewall
+     powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -HardwareProfile ai-workstation-300 -Runtime ollama -Access network -Https on -AtStartup -WithOllama -OpenFirewall
      ```
    The profile updates `.env` (a backup is kept) and saves Ollama's settings. It restarts Ollama
    only if those settings changed.
@@ -61,7 +61,7 @@ collapsible "Thinking…" box above the answer. The thinking isn't saved in the 
    ```powershell
    .venv\Scripts\python -m app.cli doctor
    ```
-6. Open **http://127.0.0.1:8000** and create the admin account.
+6. Open **https://127.0.0.1:8000** (or **http://** if you turned HTTPS off) and create the admin account.
 
 ## Setup on Linux (Ubuntu LTS, for a dedicated server)
 
@@ -96,7 +96,7 @@ lists the current requirements.
    ```
    Or answer up front, without questions:
    ```bash
-   sudo deploy/linux/install.sh --profile ai-workstation-300 --runtime ollama --access network
+   sudo deploy/linux/install.sh --profile ai-workstation-300 --runtime ollama --access network --https on
    ```
    This also writes Ollama's settings to `/etc/systemd/system/ollama.service.d/50-open-source-access.conf`
    and restarts Ollama if they changed.

@@ -42,6 +42,10 @@
 .PARAMETER Access
     Who can use the app: this-pc (no login) or network (office network, with logins).
 
+.PARAMETER Https
+    on or off: encrypt connections. Recommended with -Access network; each PC then
+    installs the app's certificate once (the login page shows how).
+
 .PARAMETER Uninstall
     Remove the scheduled task and firewall rule. Keeps your files and data.
 
@@ -71,6 +75,7 @@ param(
     [ValidateSet("ollama", "lmstudio", "lemonade", "custom")][string]$Runtime = "",
     [string]$BaseUrl = "",
     [ValidateSet("this-pc", "network")][string]$Access = "",
+    [ValidateSet("on", "off")][string]$Https = "",
     [switch]$Uninstall,
     [string]$Python = ""
 )
@@ -221,6 +226,7 @@ if ($HardwareProfile) { $setupArgs += @("--profile", $HardwareProfile) }
 if ($Runtime) { $setupArgs += @("--runtime", $Runtime) }
 if ($BaseUrl) { $setupArgs += @("--base-url", $BaseUrl) }
 if ($Access) { $setupArgs += @("--access", $Access) }
+if ($Https) { $setupArgs += @("--https", $Https) }
 $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
 if ($setupArgs.Count -or $interactive) {
     if ($setupArgs.Count) { $setupArgs = @("--non-interactive") + $setupArgs } else { Say "Setup" }
@@ -336,22 +342,11 @@ if ($OpenFirewall) {
 }
 
 # ---------------------------------------------------------------- verify
-switch ($HostSetting) {
-    { $_ -in @("0.0.0.0", "127.0.0.1", "localhost") } { $checkHost = "127.0.0.1"; break }
-    { $_ -in @("::", "::1") } { $checkHost = "[::1]"; break }
-    default { $checkHost = $HostSetting }
-}
+# wait-ready reads .env, so it uses HTTPS and trusts this install's own certificate when on.
 Say "Waiting for the app to respond"
-$ok = $false
-for ($i = 0; $i -lt 30; $i++) {
-    try {
-        Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://${checkHost}:${Port}/api/health" | Out-Null
-        $ok = $true
-        break
-    } catch {
-        Start-Sleep -Seconds 1
-    }
-}
+Push-Location $AppDir
+try { & $VenvPy -m app.cli wait-ready --timeout 30 } finally { Pop-Location }
+$ok = ($LASTEXITCODE -eq 0)
 $log = Get-EnvSetting "LOG_FILE" (Join-Path $AppDir "data\server.log")
 if (-not $ok) {
     Fail "The app didn't start. Check the log: $log"
@@ -359,13 +354,20 @@ if (-not $ok) {
 
 Say "Open Source Access is running and will start automatically $when."
 Write-Host ""
-Write-Host "  Open:      http://127.0.0.1:$Port"
+$scheme = "http"
+if ((Get-EnvSetting "HTTPS" "off") -in @("on", "true", "1", "yes")) { $scheme = "https" }
+Write-Host "  Open:      ${scheme}://127.0.0.1:$Port"
 if ($HostSetting -eq "0.0.0.0") {
     $ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
            Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
            Select-Object -First 1).IPAddress
     if (-not $ip) { $ip = "<this-pc-ip>" }
-    Write-Host "  Network:   http://${ip}:$Port"
+    Write-Host "  Network:   ${scheme}://${ip}:$Port"
+    if ($scheme -eq "https") {
+        Write-Host "  Each PC:   install ${scheme}://${ip}:$Port/ca.crt once (the login page shows how)"
+    } else {
+        Write-Host "  Note:      logins cross the network unencrypted. Re-run with -Https on to encrypt them."
+    }
     if (-not $OpenFirewall) {
         Write-Host "  Firewall:  other PCs may be blocked. Re-run as admin with -OpenFirewall to allow them."
     }

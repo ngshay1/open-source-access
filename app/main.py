@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, doctor, wizard
+from . import auth, doctor, tls, wizard
 from .config import Settings, load_settings
 from .db import LOCAL_USER_ID, Database
 from .documents import SUPPORTED_EXTENSIONS
@@ -133,7 +133,7 @@ def create_app(
         token = auth.new_token()
         db.create_session(token, user_id, time.time() + settings.session_hours * 3600)
         response.set_cookie(
-            COOKIE, token, httponly=True, samesite="strict",
+            COOKIE, token, httponly=True, samesite="strict", secure=settings.https,
             max_age=settings.session_hours * 3600,
         )
         return token
@@ -145,9 +145,19 @@ def create_app(
             "auth_mode": settings.auth_mode,
             "default_model": settings.default_model,
             "needs_setup": settings.auth_enabled and db.count_users() == 0,
+            "https": settings.https,
             "max_upload_mb": settings.max_upload_mb,
             "document_types": sorted(SUPPORTED_EXTENSIONS),
         }
+
+    @app.get("/ca.crt")
+    async def ca_certificate():
+        """Public: staff install this once so browsers trust the app's HTTPS."""
+        ca = tls.files_for(settings.data_dir).ca_cert
+        if not settings.https or not ca.is_file():
+            raise HTTPException(404, "HTTPS is not enabled")
+        return FileResponse(ca, media_type="application/x-x509-ca-cert",
+                            filename="open-source-access-ca.crt")
 
     @app.get("/api/health")
     async def health():
@@ -261,6 +271,8 @@ def create_app(
             "access": {"key": access, "label": wizard.ACCESS[access][0],
                        "host": settings.host, "port": settings.port},
             "models": {"chat": settings.default_model, "embedding": settings.embed_model or None},
+            "https": ({"enabled": True, **(tls.describe(settings.data_dir) or {})}
+                      if settings.https else {"enabled": False}),
             "performance": {"max_concurrent_generations": settings.max_concurrent_generations,
                             "queued_requests": llm.waiting, "rag_top_k": settings.rag_top_k,
                             "context_tokens": settings.context_tokens,
@@ -516,7 +528,14 @@ def run() -> None:
     if s.host not in ("127.0.0.1", "localhost", "::1") and not s.auth_enabled:
         print("WARNING: listening on the network with AUTH_MODE=none. "
               "Anyone on your network can use this. Set AUTH_MODE=local.")
-    uvicorn.run(create_app(s), host=s.host, port=s.port)
+    ssl = {}
+    if s.https:
+        files = tls.ensure_certificates(s.data_dir, list(s.tls_hostnames))
+        ssl = {"ssl_certfile": str(files.cert), "ssl_keyfile": str(files.key)}
+    elif s.host not in ("127.0.0.1", "localhost", "::1"):
+        print("Note: office-network access without HTTPS; logins cross the network unencrypted. "
+              "Set HTTPS=on (or re-run setup).")
+    uvicorn.run(create_app(s), host=s.host, port=s.port, **ssl)
 
 
 if __name__ == "__main__":

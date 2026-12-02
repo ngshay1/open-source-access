@@ -119,6 +119,7 @@ function clearMessages() {
 
 // ---------- auth ----------
 function showAuth(setup) {
+  $("ca-help").classList.toggle("hidden", !state.config?.https);
   $("app-view").classList.add("hidden");
   $("auth-view").classList.remove("hidden");
   $("auth-title").textContent = setup ? "Create admin account" : "Sign in";
@@ -490,6 +491,16 @@ async function loadSystem() {
   row("Model program", info.runtime.label, info.runtime.url);
   row("Models", `Chat: ${info.models.chat}`, `Document search: ${info.models.embedding || "keyword only"}`);
   row("Who can connect", info.access.label, `${info.access.host}:${info.access.port}`);
+  if (info.https.enabled) {
+    const dd = row("HTTPS", `On · certificate valid until ${info.https.expires || "?"}`,
+      `Covers: ${(info.https.names || []).join(", ")}\nCA fingerprint (SHA-256): ${info.https.ca_fingerprint || "?"}`);
+    const a = el("a", "", "Download certificate for staff devices");
+    a.href = "/ca.crt";
+    dd.appendChild(a);
+  } else {
+    row("HTTPS", "Off", info.access.key === "network"
+      ? "Logins cross the network unencrypted. Turn on HTTPS by re-running setup." : "");
+  }
   row("Capacity", `${info.performance.max_concurrent_generations} answer(s) at once`,
       `${info.performance.queued_requests} waiting now · ${info.performance.context_tokens.toLocaleString()}-token context · ${info.performance.rag_top_k} excerpts per document question · uploads up to ${info.performance.max_upload_mb} MB`);
   box.innerHTML = "";

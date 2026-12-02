@@ -16,6 +16,18 @@
       <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
       <button type="submit">Continue</button>
       <p id="auth-error" class="error"></p>
+      <details id="ca-help" class="ca-help hidden">
+        <summary>Browser warning about this site? Install its certificate (once per device)</summary>
+        <p><a href="/ca.crt" download>Download the certificate</a>, then:</p>
+        <ul>
+          <li><b>Windows</b> (Edge, Chrome): open the file → <i>Install Certificate</i> → <i>Place all certificates in the following store</i> → <i>Trusted Root Certification Authorities</i> → Finish. Restart the browser.</li>
+          <li><b>Mac</b>: open the file to add it to Keychain Access, double-click <i>Open Source Access CA</i> → <i>Trust</i> → <i>Always Trust</i>.</li>
+          <li><b>iPhone / iPad</b>: open the link in Safari → Settings → <i>Profile Downloaded</i> → Install; then General → About → <i>Certificate Trust Settings</i> → turn it on.</li>
+          <li><b>Android</b>: Settings → Security → <i>Encryption &amp; credentials</i> → <i>Install a certificate</i> → <i>CA certificate</i>.</li>
+          <li><b>Firefox</b> (any OS): Settings → Privacy &amp; Security → <i>View Certificates</i> → Authorities → Import → tick <i>Trust this CA to identify websites</i>.</li>
+        </ul>
+        <p class="muted small">This certificate only works for this office's local network addresses, so it can't be used to impersonate other websites.</p>
+      </details>
     </form>
   </section>
 

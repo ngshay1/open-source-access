@@ -63,19 +63,51 @@ without changing any code.
 
 ## Sharing with a small business
 
+The simplest way is the installer (see [Start automatically](#start-automatically)): choose
+"office network" and answer yes to HTTPS. To set it up by hand instead:
+
 1. In `.env`, set:
    ```
    HOST=0.0.0.0
    AUTH_MODE=local
-   MAX_CONCURRENT_GENERATIONS=2
+   HTTPS=on
    ```
-2. Start the app and open `http://127.0.0.1:8000` **on the host PC itself**. The first
+2. Start the app and open `https://127.0.0.1:8000` **on the host PC itself**. The first
    visit asks you to create the admin account. For security, this only works from the host.
 3. Add staff under **Users** in the sidebar, or with the command line:
    ```bash
    python -m app.cli create-user alice
    ```
-4. Staff open `http://<host-pc-ip>:8000` from their own computers.
+4. Staff open `https://<host-pc-ip>:8000` from their own computers. The first time, each device
+   installs the app's certificate (see [HTTPS](#https) below).
+
+### HTTPS
+
+With `HTTPS=on`, logins and chats are encrypted on the network. The app creates its own small
+**certificate authority** (CA) for this install, in `data/tls/`, and a certificate for this machine's
+name, `name.local`, its private IP addresses and any `TLS_HOSTNAMES`. The certificate is renewed
+automatically when the IP address changes or expiry nears.
+
+- **Each device trusts it once.** Download `https://<host>:8000/ca.crt`. The login page links to it,
+  with steps for Windows, Mac, iPhone, Android and Firefox. Until then, browsers show a warning.
+- **It's limited to your network.** The CA can only vouch for local names (`.local`, `.lan`,
+  `.internal`, this machine's name, `TLS_HOSTNAMES`) and private addresses (10.x, 172.16–31.x,
+  192.168.x, and 100.64–100.127.x as used by Tailscale). Even if its key were stolen, it couldn't be used to impersonate other
+  websites.
+- **Commands:** `python -m app.cli tls` shows what the certificate covers and the CA fingerprint.
+  Admins also see this under **System**. `--new-ca` replaces the CA, after which every device must
+  reinstall `ca.crt`. Use it if the CA key may have leaked, or to add a `TLS_HOSTNAMES` name the
+  current CA doesn't allow.
+- Use `https://`. A plain `http://` address to the same port gets no response.
+
+### Accounts and passwords
+
+- Everyone can change their password under **Password** in the sidebar. Other devices are
+  signed out.
+- Admins can set a new password for anyone under **Users → Set password**. If no admin can sign in,
+  use the command line: `python -m app.cli reset-password <name>`.
+- After 5 wrong passwords for an account from the same device, or 20 from one device across
+  accounts, sign-in pauses for 15 minutes.
 
 **Docker** (runs the app and Ollama together, for a dedicated machine):
 ```bash
@@ -92,8 +124,9 @@ docker compose exec app python -m app.cli create-user admin --admin
 ```
 
 > If you set `HOST=0.0.0.0` with `AUTH_MODE=none`, anyone on your network can use the app.
-> The app prints a warning when this happens. For access beyond your office LAN, put it behind
-> a VPN (Tailscale/WireGuard) or an HTTPS reverse proxy (Caddy). Don't expose port 8000 directly.
+> The app prints a warning when this happens. For access from outside the office, use a VPN
+> (Tailscale's addresses are covered by the HTTPS certificate, or WireGuard). Don't expose port 8000
+> to the internet.
 
 ## Start automatically
 
@@ -172,7 +205,7 @@ powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -AtStartup -
 - `-AtStartup` runs the app at boot under your account, without storing your password.
 - `-WithOllama` also starts Ollama at boot. The Ollama app normally only starts when someone signs in.
 - `-OpenFirewall` lets other PCs connect. It applies to private and domain networks only, not public Wi-Fi.
-  Choose "office network" in setup too, or add `-Access network`.
+  Choose "office network" (and HTTPS) in setup too, or add `-Access network -Https on`.
 
 | Task | How |
 |---|---|
@@ -308,11 +341,19 @@ profiles in `deploy/profiles/`), `docs/` (hardware guides).
 
 ## Roadmap
 
-These are the next steps toward small-business use, roughly in order of value:
+Tracked as [GitHub issues](https://github.com/ngshay1/open-source-access/issues). Done:
+chat, document Q&A, installers and hardware profiles, the System panel, long-chat trimming (#4),
+HTTPS (#5), password change/reset (#6) and login attempt limits (#7).
 
-1. ~~Document Q&A~~ ✅. Possible follow-ups: OCR for scanned PDFs, a re-index button, and choosing which documents to search in the UI
-2. **Shared team workspaces** and per-team system prompts
-3. **Usage dashboard:** requests and tokens per user, plus queue wait times
-4. **Multiple inference nodes:** send requests to several AI PCs or a GPU box (LiteLLM can do this behind the same OpenAI API)
-5. **SSO** (Microsoft Entra / Google) and Postgres instead of SQLite when you go past roughly 50 users
-6. **Desktop packaging:** a one-click installer or tray app (PyInstaller/Tauri) for non-technical users
+**Next**
+- Backups of users, chats and documents (#8)
+- Render Markdown in answers (#9)
+- Document Q&A follow-ups: re-index, choose documents, OCR (#10)
+- Team workspaces (#11)
+- Usage dashboard (#12)
+
+**Later**
+- Multiple model servers (#13)
+- Single sign-on and Postgres (#14)
+- Desktop packaging for non-technical users (#15)
+- CI: tests plus real Linux/Windows installer runs (#3)
