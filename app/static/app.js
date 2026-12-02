@@ -397,6 +397,91 @@ $("add-user-form").addEventListener("submit", async (e) => {
   }
 });
 
+// ---------- admin: system status ----------
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+async function loadSystem() {
+  const box = $("system-info");
+  box.innerHTML = '<p class="muted">Loading…</p>';
+  let info;
+  try {
+    info = await api("/api/admin/system");
+  } catch (err) {
+    box.innerHTML = "";
+    box.appendChild(el("p", "error", err.message));
+    return;
+  }
+  const dl = el("dl");
+  const row = (label, value, note) => {
+    dl.appendChild(el("dt", "", label));
+    const dd = el("dd", "", value);
+    if (note) dd.appendChild(el("div", "note", note));
+    dl.appendChild(dd);
+    return dd;
+  };
+  const p = info.profile;
+  const profDd = row("Setup",
+    p ? p.title : "Custom settings",
+    p ? p.summary : "These settings don't match a hardware profile (edited by hand).");
+  if (info.recommended && (!p || p.name !== info.recommended.name)) {
+    profDd.appendChild(el("div", "tip", `Recommended for this hardware: ${info.recommended.title}`));
+  }
+  row("Hardware", info.hardware.description,
+      info.hardware.amd_gpu_gb ? `GPU can use ${info.hardware.amd_gpu_gb} GB` : "");
+  row("Model program", info.runtime.label, info.runtime.url);
+  row("Models", `Chat: ${info.models.chat}`, `Document search: ${info.models.embedding || "keyword only"}`);
+  row("Who can connect", info.access.label, `${info.access.host}:${info.access.port}`);
+  row("Capacity", `${info.performance.max_concurrent_generations} answer(s) at once`,
+      `${info.performance.queued_requests} waiting now · ${info.performance.rag_top_k} excerpts per document question · uploads up to ${info.performance.max_upload_mb} MB`);
+  box.innerHTML = "";
+  box.appendChild(dl);
+  $("system-hint").textContent = "To change the setup: " + info.how_to_change;
+}
+
+async function runChecks(speed) {
+  const list = $("check-list");
+  const buttons = [$("check-btn"), $("speed-btn")];
+  buttons.forEach((b) => (b.disabled = true));
+  list.innerHTML = "";
+  list.appendChild(el("li", "muted", speed ? "Running checks and a speed test…" : "Running checks…"));
+  try {
+    const res = await api("/api/admin/system/check", {
+      method: "POST",
+      body: JSON.stringify({ speed_test: speed }),
+    });
+    list.innerHTML = "";
+    for (const c of res.checks) {
+      const li = el("li");
+      li.appendChild(el("span", `pill ${c.status}`, c.status === "FAIL" ? "problem" : c.status));
+      const body = el("div");
+      body.appendChild(el("div", "", c.title));
+      if (c.detail) body.appendChild(el("div", "detail", c.detail));
+      li.appendChild(body);
+      list.appendChild(li);
+    }
+  } catch (err) {
+    list.innerHTML = "";
+    list.appendChild(el("li", "error", err.message));
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+$("system-btn").addEventListener("click", () => {
+  $("check-list").innerHTML = "";
+  loadSystem();
+  $("system-dialog").showModal();
+  document.querySelector(".sidebar").classList.remove("open");
+});
+$("system-close").addEventListener("click", () => $("system-dialog").close());
+$("check-btn").addEventListener("click", () => runChecks(false));
+$("speed-btn").addEventListener("click", () => runChecks(true));
+
 // ---------- documents ----------
 function fmtSize(n) {
   return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
@@ -540,6 +625,7 @@ async function startApp() {
   $("file-input").accept = state.config.document_types.join(",");
   $("doc-types").textContent = `Supported: ${state.config.document_types.join(" ")} (max ${state.config.max_upload_mb} MB).`;
   $("share-box").classList.toggle("hidden", !(state.config.auth_mode === "local" && state.user.is_admin));
+  $("system-btn").classList.toggle("hidden", !state.user.is_admin);
   $("use-docs").checked = store.get("useDocs") === "1";
   await Promise.all([loadModels(), loadConversations(), loadDocuments()]);
   $("input").focus();

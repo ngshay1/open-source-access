@@ -48,22 +48,21 @@ collapsible "Thinking…" box above the answer. The thinking isn't saved in the 
    ollama pull nomic-embed-text
    ```
 3. **Install Python 3.10+** from [python.org](https://www.python.org/downloads/). Tick *Add python.exe to PATH*.
-4. **Install the app with this machine's profile:**
-   - Just you, starting when you sign in:
+4. **Install the app.** Double-click `deploy\windows\install.cmd`. It detects this machine and
+   recommends the **128 GB / Corsair AI Workstation 300** profile. Press Enter to accept it, choose
+   Ollama, then choose who can connect. It starts the app when you sign in.
+   - Office server, starting at boot. Run this from an *administrator* PowerShell; it asks no questions:
      ```powershell
-     powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -HardwareProfile ai-workstation-300
+     powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -HardwareProfile ai-workstation-300 -Runtime ollama -Access network -AtStartup -WithOllama -OpenFirewall
      ```
-   - Office server, starting at boot. Run this from an *administrator* PowerShell:
-     ```powershell
-     powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -HardwareProfile ai-workstation-300 -AtStartup -WithOllama -OpenFirewall
-     ```
-   The profile updates `.env` (a backup is kept) and saves Ollama's settings. It then restarts Ollama
-   so the new settings take effect.
+   The profile updates `.env` (a backup is kept) and saves Ollama's settings. It restarts Ollama
+   only if those settings changed.
 5. **Check everything** (from the app folder):
    ```powershell
    .venv\Scripts\python -m app.cli doctor
    ```
-6. Open **http://127.0.0.1:8080** and create the admin account.
+6. Open **http://127.0.0.1:8000** and create the admin account. The port is 8080 if you chose
+   Lemonade Server, which uses 8000 itself.
 
 ## Setup on Linux (Ubuntu LTS, for a dedicated server)
 
@@ -92,12 +91,16 @@ lists the current requirements.
    ```bash
    ollama pull gpt-oss:120b && ollama pull nomic-embed-text
    ```
-4. **Install the app with this machine's profile:**
+4. **Install the app.** It asks which setup to use and recommends this machine's profile:
    ```bash
-   sudo deploy/linux/install.sh --profile ai-workstation-300
+   sudo deploy/linux/install.sh
+   ```
+   Or answer up front, without questions:
+   ```bash
+   sudo deploy/linux/install.sh --profile ai-workstation-300 --runtime ollama --access network
    ```
    This also writes Ollama's settings to `/etc/systemd/system/ollama.service.d/50-open-source-access.conf`
-   and restarts Ollama.
+   and restarts Ollama if they changed.
 5. **Check everything:**
    ```bash
    cd /opt/open-source-access && sudo -u osa .venv/bin/python -m app.cli doctor
@@ -116,8 +119,6 @@ docker compose -f docker-compose.yml -f docker-compose.amd.yml up -d
 | Setting | Default | Profile | Why |
 |---|---|---|---|
 | `DEFAULT_MODEL` | `llama3.2:3b` | `gpt-oss:120b` | Uses the memory you paid for |
-| `PORT` | `8000` | `8080` | AMD's Lemonade Server uses 8000 |
-| `HOST` / `AUTH_MODE` | this PC only / no login | network / login | Shared with the office |
 | `MAX_CONCURRENT_GENERATIONS` | `1` | `4` | Several people at once (matches `OLLAMA_NUM_PARALLEL`) |
 | `QUEUE_TIMEOUT_SECONDS` | `120` | `300` | Long answers from a big model |
 | `RAG_TOP_K` / `CHUNK_SIZE` | `5` / `1000` | `8` / `1200` | Larger context window, so more document excerpts |
@@ -127,18 +128,20 @@ docker compose -f docker-compose.yml -f docker-compose.amd.yml up -d
 | `OLLAMA_KEEP_ALIVE` | `5m` | `24h` | A 65 GB model is slow to reload, so keep it loaded |
 | `OLLAMA_MAX_LOADED_MODELS` | — | `2` | Chat and embedding models stay loaded together |
 
-Your API keys, system prompt and other settings are left alone. To undo, restore the `.env.bak-*` file.
+Who can connect, which model program you use, your API keys and your system prompt are separate
+setup choices, and the profile leaves them alone. To go back, re-run the installer and pick **Default**,
+or run `python -m app.cli setup --profile default`.
 
 ## Other runtimes
 
 Ollama is the easiest choice. These also work, because the app uses the standard OpenAI-compatible API:
 
 - **LM Studio** (Windows, Vulkan or ROCm builds of llama.cpp, often the fastest on Windows). Start its
-  server, then set `LLM_BASE_URL=http://localhost:1234/v1`. Set `DEFAULT_MODEL` and `EMBED_MODEL` to
-  the model names LM Studio shows.
-- **Lemonade Server** (AMD's runtime, which can also use the NPU for small models). Set
-  `LLM_BASE_URL=http://localhost:8000/api/v1`, and keep the app's `PORT=8080` (the profile already
-  does). The installers' Ollama settings don't apply to it.
+  server, then choose it in setup. Setup lists the models LM Studio has installed, because its names
+  differ from Ollama's.
+- **Lemonade Server** (AMD's runtime, which can also use the NPU for small models). Choose it in setup.
+  The app then moves to port 8080, because Lemonade uses 8000. The installers' Ollama settings don't
+  apply to it.
 
 ## Troubleshooting
 
@@ -146,6 +149,6 @@ Ollama is the easiest choice. These also work, because the app uses the standard
 |---|---|
 | `doctor` shows under 10 tokens/s | The model is running on the CPU. Give the GPU more memory (Windows step 1 / Linux steps 1–2), or use a smaller model |
 | The first answer takes 30+ seconds | The model is loading from disk. It stays loaded for 24 h with the profile |
-| "Port 8080 is used by another program" | Another app has the port. Change `PORT` in `.env` and re-run the installer |
+| "Port 8000 is used by another program" | Another app, often Lemonade Server, has the port. Set `PORT=8080` in `.env` and re-run the installer |
 | Answers ignore your documents | The model's context window is too small. Check `OLLAMA_CONTEXT_LENGTH` took effect (restart Ollama) |
 | "Thinking…" never finishes | The reasoning model used up its whole budget thinking. Ask a more specific question or switch to `gpt-oss:20b` |

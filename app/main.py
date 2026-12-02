@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth
+from . import auth, doctor, wizard
 from .config import Settings, load_settings
 from .db import LOCAL_USER_ID, Database
 from .documents import SUPPORTED_EXTENSIONS
@@ -48,6 +49,10 @@ class ChatBody(BaseModel):
     document_ids: list[str] | None = None
 
 
+class CheckBody(BaseModel):
+    speed_test: bool = False  # also time a short generation (briefly uses the model)
+
+
 INLINE_TYPES = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8",
                 ".md": "text/plain; charset=utf-8", ".markdown": "text/plain; charset=utf-8",
                 ".csv": "text/plain; charset=utf-8"}
@@ -66,6 +71,7 @@ def create_app(
         transport=transport,
     )
     index = DocumentIndex(db, llm, settings)
+    hardware: list[wizard.Hardware] = []  # detected once, on first use (may call nvidia-smi)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -163,6 +169,63 @@ def create_app(
     @app.get("/api/auth/me")
     async def me(user: dict = Depends(current_user)):
         return user
+
+    # ---------- admin: system status (read-only) ----------
+    def tuning_values() -> dict[str, str]:
+        return {
+            "DEFAULT_MODEL": settings.default_model, "EMBED_MODEL": settings.embed_model,
+            "MAX_CONCURRENT_GENERATIONS": str(settings.max_concurrent_generations),
+            "QUEUE_TIMEOUT_SECONDS": f"{settings.queue_timeout_seconds:g}",
+            "RAG_TOP_K": str(settings.rag_top_k), "CHUNK_SIZE": str(settings.chunk_size),
+            "CHUNK_OVERLAP": str(settings.chunk_overlap), "MAX_UPLOAD_MB": str(settings.max_upload_mb),
+            "HARDWARE_PROFILE": settings.hardware_profile,
+        }
+
+    @app.get("/api/admin/system")
+    async def system_info(_: dict = Depends(admin_user)):
+        if not hardware:
+            hardware.append(await asyncio.to_thread(wizard.detect_hardware))
+        hw = hardware[0]
+        profiles = wizard.load_profiles()
+        current = wizard.profile_in_use(tuning_values(), profiles)
+        recommended = wizard.recommend_profile(hw, profiles)
+        runtime = wizard.runtime_of(settings.llm_base_url)
+        access = "this-pc" if settings.host in wizard.LOCAL_HOSTS else "network"
+        gpu = await asyncio.to_thread(doctor.amd_gpu_memory)
+
+        def describe(name):
+            p = profiles.get(name)
+            return {"name": name, "title": p.title, "summary": p.summary} if p else None
+
+        return {
+            "profile": describe(current),
+            "profile_customized": current is None,
+            "recommended": describe(recommended),
+            "runtime": {"key": runtime,
+                        "label": wizard.RUNTIMES.get(runtime, ("Custom server",))[0],
+                        "url": settings.llm_base_url},
+            "access": {"key": access, "label": wizard.ACCESS[access][0],
+                       "host": settings.host, "port": settings.port},
+            "models": {"chat": settings.default_model, "embedding": settings.embed_model or None},
+            "performance": {"max_concurrent_generations": settings.max_concurrent_generations,
+                            "queued_requests": llm.waiting, "rag_top_k": settings.rag_top_k,
+                            "max_upload_mb": settings.max_upload_mb},
+            "hardware": {"description": hw.describe(), "cpu": hw.cpu,
+                         "ram_gb": round(hw.ram / wizard.GB) if hw.ram else None,
+                         "unified_memory": hw.unified,
+                         "nvidia_vram_gb": round(hw.nvidia_vram / wizard.GB) if hw.nvidia_vram else None,
+                         "amd_gpu_gb": round(sum(gpu) / wizard.GB) if gpu else None},
+            "how_to_change": "Re-run the installer (it asks again), or run: python -m app.cli setup "
+                             "- then restart the app.",
+        }
+
+    @app.post("/api/admin/system/check")
+    async def system_check(body: CheckBody, _: dict = Depends(admin_user)):
+        report = await doctor.run_checks(settings, transport=transport, generate=body.speed_test)
+        return {
+            "checks": [{"status": st, "title": t, "detail": d} for st, t, d in report.lines],
+            "failed": report.failed,
+        }
 
     # ---------- admin ----------
     @app.get("/api/admin/users")

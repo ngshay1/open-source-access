@@ -101,11 +101,33 @@ Run the app in the background so it starts on its own. Use the setup for your OS
 Re-running an installer upgrades the app and keeps your `.env` and `data/`
 (users, chats and documents). See [Choosing an OS](#choosing-an-os) if you're unsure which to use.
 
-**Hardware profiles** apply tuned settings for a specific machine: `--profile NAME` on Linux, or
-`-HardwareProfile NAME` on Windows. Available:
+**The installers ask three questions**, and recommend answers for this PC:
 
-- `ai-workstation-300`: Corsair AI Workstation 300 / Ryzen AI Max+ 395 with 128 GB.
-  See the [setup guide](docs/corsair-ai-workstation-300.md).
+1. **Hardware profile.** This sets the model and how many people it serves at once. The installer
+   detects your memory and suggests a profile:
+
+   | Profile | For | Chat model |
+   |---|---|---|
+   | `default` | Almost any PC | `llama3.2:3b` |
+   | `small` | 16 GB AI laptops, 8 GB graphics cards | `qwen3:8b` |
+   | `medium` | 32 GB shared memory, 16–24 GB graphics cards | `gpt-oss:20b` |
+   | `large` | 64 GB shared memory (e.g. Ryzen AI Max 385), 32–48 GB graphics cards | `qwen3:30b` |
+   | `ai-workstation-300` | 128 GB shared memory: [Corsair AI Workstation 300](docs/corsair-ai-workstation-300.md) | `gpt-oss:120b` |
+
+2. **Model program:** Ollama, LM Studio, Lemonade Server, or another OpenAI-compatible URL. If the program
+   is running, the installer lists its installed models, because LM Studio and Lemonade name models
+   differently from Ollama.
+3. **Who can connect:** just this PC (no login), or the office network (with logins).
+
+To answer without questions, e.g. for scripted installs, use `--profile`, `--runtime` and `--access` on Linux,
+or `-HardwareProfile`, `-Runtime` and `-Access` on Windows. Re-run the installer, or run
+`python -m app.cli setup`, to change the answers later. `default` switches everything back. Profiles change
+only model and performance settings. Your API keys, system prompt and other edits are kept, and the old
+`.env` is backed up. With Ollama, the installer also applies the profile's Ollama settings (context length,
+parallel requests, keep-alive). It only restarts Ollama when those settings change.
+
+Admins can see the current setup, the recommended profile and a health check in the web app under
+**System**, at the bottom of the sidebar.
 
 **Check an install** with `python -m app.cli doctor`. It tests the model server, the chat and embedding
 models (including a real generation, with speed), the port, the data folder and GPU memory, and says
@@ -150,7 +172,7 @@ powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -AtStartup -
 - `-AtStartup` runs the app at boot under your account, without storing your password.
 - `-WithOllama` also starts Ollama at boot. The Ollama app normally only starts when someone signs in.
 - `-OpenFirewall` lets other PCs connect. It applies to private and domain networks only, not public Wi-Fi.
-  Set `HOST=0.0.0.0` and `AUTH_MODE=local` in `.env` too.
+  Choose "office network" in setup too, or add `-Access network`.
 
 | Task | How |
 |---|---|

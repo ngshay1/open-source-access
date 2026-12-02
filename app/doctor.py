@@ -157,7 +157,7 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
     r = Report()
 
     # ---- settings
-    r.info("Settings", f"model server {s.llm_base_url}\nchat model {s.default_model}, "
+    r.info("Settings", f"hardware profile {s.hardware_profile or '(not set)'}\nmodel server {s.llm_base_url}\nchat model {s.default_model}, "
                        f"embedding model {s.embed_model or '(none: keyword search only)'}\n"
                        f"app on {s.host}:{s.port}, AUTH_MODE={s.auth_mode}, "
                        f"{s.max_concurrent_generations} generation(s) at once")
@@ -198,8 +198,8 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
             r.ok("GPU memory available to models", detail)
     if is_strix_halo(cpu):
         r.info("Ryzen AI Max (Strix Halo) detected",
-               "Recommended settings: deploy/profiles/ai-workstation-300 "
-               "(see docs/corsair-ai-workstation-300.md)")
+               "Recommended profile: ai-workstation-300 (128 GB) or large (64 GB). Choose it by re-running "
+               "the installer or: python -m app.cli setup. Guide: docs/corsair-ai-workstation-300.md")
 
     # ---- model server
     llm = LLMClient(s.llm_base_url, s.llm_api_key, transport=transport, queue_timeout=30)

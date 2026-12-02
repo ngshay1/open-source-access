@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Install (or upgrade) Open Source Access as a systemd service that starts on boot.
 #
-#   sudo deploy/linux/install.sh                                # install or upgrade
-#   sudo deploy/linux/install.sh --profile ai-workstation-300   # + tuned settings for that machine
-#   sudo deploy/linux/install.sh --uninstall                    # remove the service (keeps your data)
+#   sudo deploy/linux/install.sh              # install or upgrade; asks which setup to use
+#   sudo deploy/linux/install.sh --profile ai-workstation-300 --access network   # no questions
+#   sudo deploy/linux/install.sh --uninstall  # remove the service (keeps your data)
 #
-# --profile NAME applies deploy/profiles/NAME: app settings are merged into .env
-# (a backup is kept) and, if Ollama runs as a systemd service, its settings go in
-# /etc/systemd/system/ollama.service.d/ and Ollama is restarted.
+# Setup choices (asked in a terminal, or given as options; see `python -m app.cli setup --help`):
+#   --profile NAME     hardware profile: default, small, medium, large, ai-workstation-300
+#   --runtime NAME     ollama, lmstudio, lemonade (or custom with --base-url URL)
+#   --access WHO       this-pc or network
+# Settings are merged into .env (a backup is kept). When the app uses Ollama and
+# Ollama runs as a systemd service, the profile's Ollama settings go in
+# /etc/systemd/system/ollama.service.d/ (Ollama restarts only if they changed).
 #
 # Options (environment variables):
 #   INSTALL_DIR=/opt/open-source-access   where the app is installed
@@ -32,12 +36,18 @@ command -v systemctl >/dev/null || die "systemd is required (systemctl not found
 
 PROFILE=""
 UNINSTALL=false
+SETUP_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --uninstall) UNINSTALL=true ;;
-    --profile) [[ -n "${2:-}" ]] || die "--profile needs a name"; PROFILE="$2"; shift ;;
-    --profile=*) PROFILE="${1#*=}" ;;
-    *) die "Unknown option: $1 (use --profile NAME or --uninstall)" ;;
+    --profile|--runtime|--access|--base-url|--chat-model|--embed-model)
+      [[ -n "${2:-}" ]] || die "$1 needs a value"
+      [[ "$1" == --profile ]] && PROFILE="$2"
+      SETUP_ARGS+=("$1" "$2"); shift ;;
+    --profile=*|--runtime=*|--access=*|--base-url=*|--chat-model=*|--embed-model=*)
+      [[ "$1" == --profile=* ]] && PROFILE="${1#*=}"
+      SETUP_ARGS+=("$1") ;;
+    *) die "Unknown option: $1 (see the top of this script for options)" ;;
   esac
   shift
 done
@@ -55,6 +65,16 @@ if $UNINSTALL; then
   say "To delete everything: sudo rm -rf ${INSTALL_DIR} && sudo userdel ${SERVICE_USER}"
   exit 0
 fi
+# Check option values before installing anything.
+for ((i = 0; i < ${#SETUP_ARGS[@]}; i++)); do
+  opt="${SETUP_ARGS[i]}"; val=""
+  if [[ "$opt" == *=* ]]; then val="${opt#*=}"; opt="${opt%%=*}"; else val="${SETUP_ARGS[i+1]:-}"; fi
+  case "$opt" in
+    --runtime) [[ "$val" =~ ^(ollama|lmstudio|lemonade|custom)$ ]] \
+                 || die "Unknown runtime '$val'. Use: ollama, lmstudio, lemonade, custom" ;;
+    --access)  [[ "$val" =~ ^(this-pc|network)$ ]] || die "Unknown access '$val'. Use: this-pc, network" ;;
+  esac
+done
 if [[ -n "$PROFILE" && ! -f "$SRC_DIR/deploy/profiles/$PROFILE/app.env" ]]; then
   die "Unknown profile '$PROFILE'. Available: $(ls "$SRC_DIR/deploy/profiles" 2>/dev/null | tr '\n' ' ')"
 fi
@@ -97,28 +117,47 @@ say "Installing Python dependencies (this can take a minute)"
 "$INSTALL_DIR/.venv/bin/pip" install --quiet --upgrade pip
 "$INSTALL_DIR/.venv/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
 
-# ---- hardware profile -------------------------------------------------------
-OLLAMA_DROPIN_DIR=/etc/systemd/system/ollama.service.d
-if [[ -n "$PROFILE" ]]; then
-  say "Applying hardware profile '${PROFILE}'"
-  (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli apply-profile "$PROFILE" --env-file .env)
-  ollama_env="$INSTALL_DIR/deploy/profiles/$PROFILE/ollama.env"
-  if [[ -f "$ollama_env" ]]; then
-    if [[ -f /etc/systemd/system/ollama.service || -f /usr/lib/systemd/system/ollama.service \
-          || -f /lib/systemd/system/ollama.service ]]; then
-      mkdir -p "$OLLAMA_DROPIN_DIR"
-      {
-        echo "# Written by Open Source Access install.sh --profile ${PROFILE}"
-        echo "[Service]"
-        grep -E '^[A-Z_]+=' "$ollama_env" | sed 's/.*/Environment="&"/'
-      } > "$OLLAMA_DROPIN_DIR/50-open-source-access.conf"
+# ---- setup: hardware profile, runtime, who can connect ----------------------
+# Asks in a terminal (with a recommendation for this PC); with options or without
+# a terminal it applies only what was given. Re-running offers to keep the setup.
+if [[ ${#SETUP_ARGS[@]} -gt 0 ]]; then
+  (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli setup --non-interactive "${SETUP_ARGS[@]}" --env-file .env) \
+    || die "Setup failed (see above)."
+elif [[ -t 0 && -t 1 ]]; then
+  say "Setup"
+  (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli setup --env-file .env) || die "Setup failed (see above)."
+fi
+
+# ---- Ollama settings for the chosen profile ---------------------------------
+OLLAMA_DROPIN="/etc/systemd/system/ollama.service.d/50-open-source-access.conf"
+set +e
+ollama_values=$(cd "$INSTALL_DIR" && .venv/bin/python -m app.cli ollama-env --env-file .env)
+ollama_rc=$?
+set -e
+if [[ $ollama_rc -eq 0 ]]; then   # the app uses Ollama (3 = another runtime: leave Ollama alone)
+  if [[ -f /etc/systemd/system/ollama.service || -f /usr/lib/systemd/system/ollama.service \
+        || -f /lib/systemd/system/ollama.service ]]; then
+    new_conf=""
+    if [[ -n "$ollama_values" ]]; then
+      new_conf="# Written by Open Source Access install.sh (hardware profile settings)
+[Service]
+$(sed 's/.*/Environment="&"/' <<<"$ollama_values")"
+    fi
+    old_conf=$(cat "$OLLAMA_DROPIN" 2>/dev/null || true)
+    if [[ "$new_conf" != "$old_conf" ]]; then
+      if [[ -n "$new_conf" ]]; then
+        mkdir -p "$(dirname "$OLLAMA_DROPIN")"
+        printf '%s\n' "$new_conf" > "$OLLAMA_DROPIN"
+      else
+        rm -f "$OLLAMA_DROPIN"
+      fi
       systemctl daemon-reload
       say "Restarting Ollama with the profile's settings"
       systemctl restart ollama
-    else
-      say "Ollama isn't installed as a systemd service, so set these in its environment yourself:"
-      grep -E '^[A-Z_]+=' "$ollama_env" | sed 's/^/      /'
     fi
+  elif [[ -n "$ollama_values" ]]; then
+    say "Ollama isn't installed as a systemd service, so set these in its environment yourself:"
+    sed 's/^/      /' <<<"$ollama_values"
   fi
 fi
 
@@ -180,3 +219,4 @@ echo "  Settings:  sudo nano ${INSTALL_DIR}/.env   then   sudo systemctl restart
 echo "  Logs:      journalctl -u ${SERVICE} -f"
 echo "  Add user:  cd ${INSTALL_DIR} && sudo -u ${SERVICE_USER} .venv/bin/python -m app.cli create-user <name> [--admin]"
 echo "  Check:     cd ${INSTALL_DIR} && sudo -u ${SERVICE_USER} .venv/bin/python -m app.cli doctor"
+echo "  Change setup (profile, runtime, access):  sudo $0   (asks again)"

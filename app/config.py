@@ -41,6 +41,8 @@ class Settings:
     chunk_size: int = 1000
     chunk_overlap: int = 150
     max_upload_mb: int = 25
+    # Name of the hardware profile chosen at setup (deploy/profiles/<name>); informational.
+    hardware_profile: str = ""
 
     @property
     def upload_dir(self) -> Path:
@@ -81,4 +83,5 @@ def load_settings(env_file: str | None = ".env") -> Settings:
         chunk_size=max(200, int(e("CHUNK_SIZE", "1000"))),
         chunk_overlap=max(0, int(e("CHUNK_OVERLAP", "150"))),
         max_upload_mb=max(1, int(e("MAX_UPLOAD_MB", "25"))),
+        hardware_profile=e("HARDWARE_PROFILE", ""),
     )

@@ -28,10 +28,19 @@
     the models you've already downloaded.
 
 .PARAMETER HardwareProfile
-    Apply tuned settings for a machine from deploy\profiles\<name>, e.g.
-    ai-workstation-300. App settings are merged into .env (a backup is kept);
-    Ollama settings are saved as your user environment variables and Ollama is
-    restarted so it picks them up.
+    Hardware profile from deploy\profiles: default, small, medium, large or
+    ai-workstation-300. Without this (and without -Runtime/-Access) the script
+    asks, and recommends one for this PC.
+
+.PARAMETER Runtime
+    The program that runs the models: ollama, lmstudio, lemonade, or custom
+    (with -BaseUrl).
+
+.PARAMETER BaseUrl
+    Server URL for -Runtime custom, e.g. http://gpu-box:8000/v1
+
+.PARAMETER Access
+    Who can use the app: this-pc (no login) or network (office network, with logins).
 
 .PARAMETER Uninstall
     Remove the scheduled task and firewall rule. Keeps your files and data.
@@ -59,6 +68,9 @@ param(
     [switch]$OpenFirewall,
     [switch]$WithOllama,
     [string]$HardwareProfile = "",
+    [ValidateSet("ollama", "lmstudio", "lemonade", "custom")][string]$Runtime = "",
+    [string]$BaseUrl = "",
+    [ValidateSet("this-pc", "network")][string]$Access = "",
     [switch]$Uninstall,
     [string]$Python = ""
 )
@@ -169,21 +181,11 @@ if ($WithOllama) {
     $OllamaExe = Find-Ollama
     if (-not $OllamaExe) { Fail "Ollama not found. Install it from https://ollama.com/download, then re-run." }
 }
-$ProfileDir = $null
-$OllamaSettings = [ordered]@{}
-if ($HardwareProfile) {
-    $ProfileDir = Join-Path $AppDir "deploy\profiles\$HardwareProfile"
-    if (-not (Test-Path (Join-Path $ProfileDir "app.env"))) {
-        $names = (Get-ChildItem (Join-Path $AppDir "deploy\profiles") -Directory -ErrorAction SilentlyContinue).Name -join ", "
-        Fail "Unknown hardware profile '$HardwareProfile'. Available: $names"
-    }
-    $ollamaEnv = Join-Path $ProfileDir "ollama.env"
-    if (Test-Path $ollamaEnv) {
-        foreach ($line in Get-Content $ollamaEnv) {
-            if ($line -match '^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$') { $OllamaSettings[$Matches[1]] = $Matches[2] }
-        }
-    }
+if ($HardwareProfile -and -not (Test-Path (Join-Path $AppDir "deploy\profiles\$HardwareProfile\app.env"))) {
+    $names = (Get-ChildItem (Join-Path $AppDir "deploy\profiles") -Directory -ErrorAction SilentlyContinue).Name -join ", "
+    Fail "Unknown hardware profile '$HardwareProfile'. Available: $names"
 }
+if ($Runtime -eq "custom" -and -not $BaseUrl) { Fail "-Runtime custom needs -BaseUrl." }
 $py = Find-Python
 if (-not $py) {
     Fail "Python 3.10+ not found. Install it from https://www.python.org/downloads/ (tick 'Add python.exe to PATH'), then re-run."
@@ -211,30 +213,66 @@ if (-not (Test-Path $EnvFile)) {
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $AppDir "data") | Out-Null
 
-if ($HardwareProfile) {
-    Say "Applying hardware profile '$HardwareProfile'"
+# ---------------------------------------------------------------- setup
+# Hardware profile, runtime and who can connect. With options: applied without
+# questions. Otherwise, in a console window, it asks (and recommends a profile).
+$setupArgs = @()
+if ($HardwareProfile) { $setupArgs += @("--profile", $HardwareProfile) }
+if ($Runtime) { $setupArgs += @("--runtime", $Runtime) }
+if ($BaseUrl) { $setupArgs += @("--base-url", $BaseUrl) }
+if ($Access) { $setupArgs += @("--access", $Access) }
+$interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+if ($setupArgs.Count -or $interactive) {
+    if ($setupArgs.Count) { $setupArgs = @("--non-interactive") + $setupArgs } else { Say "Setup" }
     Push-Location $AppDir
-    try { & $VenvPy -m app.cli apply-profile $HardwareProfile --env-file $EnvFile } finally { Pop-Location }
-    if ($LASTEXITCODE -ne 0) { Fail "Applying the profile failed." }
+    try { & $VenvPy -m app.cli setup @setupArgs --env-file $EnvFile } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { Fail "Setup failed (see above)." }
+}
 
-    if ($OllamaSettings.Count) {
-        Say "Saving Ollama settings as user environment variables"
-        foreach ($k in $OllamaSettings.Keys) {
-            [Environment]::SetEnvironmentVariable($k, $OllamaSettings[$k], "User")
-            Set-Item -Path "Env:$k" -Value $OllamaSettings[$k]   # so an Ollama we start now gets them too
-            Write-Host "    $k=$($OllamaSettings[$k])"
+# ---------------------------------------------------------------- Ollama settings
+# The profile's Ollama settings become user environment variables (Ollama reads
+# them when it starts). Skipped when the app uses another runtime, or when the
+# settings were customised and match no profile.
+$OllamaSettings = [ordered]@{}
+Push-Location $AppDir
+try {
+    $ollamaLines = @(& $VenvPy -m app.cli ollama-env --env-file $EnvFile)
+    $ollamaRc = $LASTEXITCODE
+} finally { Pop-Location }
+if ($ollamaRc -eq 0) {
+    foreach ($line in $ollamaLines) {
+        if ($line -match '^([A-Z_][A-Z0-9_]*)=(.*)$') { $OllamaSettings[$Matches[1]] = $Matches[2] }
+    }
+    # Only ever remove settings this installer added earlier (listed in a marker
+    # variable), never ones you set yourself.
+    $MarkerVar = "OPEN_SOURCE_ACCESS_OLLAMA_SETTINGS"
+    $managed = @(([Environment]::GetEnvironmentVariable($MarkerVar, "User") -split ",") | Where-Object { $_ })
+    $ollamaChanged = $false
+    foreach ($k in (@($OllamaSettings.Keys) + $managed | Select-Object -Unique)) {
+        $want = $null
+        if ($OllamaSettings.Contains($k)) { $want = $OllamaSettings[$k] }
+        $have = [Environment]::GetEnvironmentVariable($k, "User")
+        if ($have -ne $want) {
+            [Environment]::SetEnvironmentVariable($k, $want, "User")   # $null removes it
+            $ollamaChanged = $true
+            if ($want) { Write-Host "    Ollama setting $k=$want" } else { Write-Host "    Removed Ollama setting $k" }
         }
-        if (-not $WithOllama) {
-            # The Ollama tray app reads these when it starts, so restart it if it's running.
-            $tray = Get-Process -Name "ollama app" -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($tray -and $tray.Path) {
-                Say "Restarting Ollama so it uses the new settings"
-                Stop-Process -Name "ollama app", "ollama" -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Seconds 2
-                Start-Process -FilePath $tray.Path
-            } else {
-                Write-Host "    Start (or restart) Ollama for these settings to take effect."
-            }
+        # Match this process too, so an Ollama started below sees the same settings.
+        if ($want) { Set-Item -Path "Env:$k" -Value $want } else { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue }
+    }
+    $markerValue = $null
+    if ($OllamaSettings.Count) { $markerValue = @($OllamaSettings.Keys) -join "," }
+    [Environment]::SetEnvironmentVariable($MarkerVar, $markerValue, "User")
+    if ($ollamaChanged -and -not $WithOllama) {
+        # The Ollama tray app reads these when it starts, so restart it if it's running.
+        $tray = Get-Process -Name "ollama app" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($tray -and $tray.Path) {
+            Say "Restarting Ollama so it uses the new settings"
+            Stop-Process -Name "ollama app", "ollama" -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            Start-Process -FilePath $tray.Path
+        } else {
+            Write-Host "    Start (or restart) Ollama for these settings to take effect."
         }
     }
 }
@@ -336,3 +374,5 @@ Write-Host "  Settings:  notepad `"$EnvFile`"   then re-run this script to resta
 Write-Host "  Logs:      $log"
 Write-Host "  Stop/start: Task Scheduler > '$TaskName', or: Stop-ScheduledTask '$TaskName' / Start-ScheduledTask '$TaskName'"
 Write-Host "  Add user:  .venv\Scripts\python -m app.cli create-user <name> [--admin]   (from $AppDir)"
+Write-Host "  Check:     .venv\Scripts\python -m app.cli doctor   (from $AppDir)"
+Write-Host "  Change setup (profile, runtime, who can connect): run this installer again"

@@ -4,16 +4,15 @@
     python -m app.cli list-users
     python -m app.cli delete-user alice
     python -m app.cli doctor        # check the model server, models and hardware
-    python -m app.cli apply-profile ai-workstation-300   # tuned settings for a machine
+    python -m app.cli setup         # choose hardware profile, runtime and who can connect
+    python -m app.cli setup --profile large --runtime ollama --access network   # no questions
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
-import shutil
 import sys
-import time
 from pathlib import Path
 
 from . import auth
@@ -31,13 +30,49 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("delete-user")
     d.add_argument("username")
     sub.add_parser("doctor", help="Check settings, model server, models and hardware")
-    ap = sub.add_parser("apply-profile", help="Apply a hardware profile's settings to .env")
-    ap.add_argument("name", help=f"one of: {', '.join(list_profiles()) or '(none)'}")
+
+    from . import wizard
+
+    profiles = ", ".join(wizard.load_profiles()) or "(none)"
+    st = sub.add_parser("setup", help="Choose hardware profile, model runtime and who can connect")
+    st.add_argument("--profile", help=f"hardware profile: {profiles}")
+    st.add_argument("--runtime", help=f"{', '.join(wizard.RUNTIMES)} or custom")
+    st.add_argument("--base-url", help="server URL for --runtime custom")
+    st.add_argument("--access", help=f"{' or '.join(wizard.ACCESS)}")
+    st.add_argument("--chat-model", help="override the profile's chat model")
+    st.add_argument("--embed-model", help="override the profile's embedding model")
+    st.add_argument("--non-interactive", action="store_true", help="never ask questions")
+    st.add_argument("--env-file", default=".env")
+    ap = sub.add_parser("apply-profile", help="Apply a hardware profile (same as setup --profile)")
+    ap.add_argument("name", help=profiles)
     ap.add_argument("--env-file", default=".env")
+    oe = sub.add_parser("ollama-env", help="Print the Ollama settings for the current profile "
+                                           "(exit code 3: leave Ollama alone - another runtime, "
+                                           "or settings that match no profile)")
+    oe.add_argument("--env-file", default=".env")
+    oe.add_argument("--all-keys", action="store_true",
+                    help="print every Ollama setting any profile uses (for clean-up)")
     args = parser.parse_args(argv)
 
+    if args.cmd == "setup":
+        choices = wizard.Choices(profile=args.profile, runtime=args.runtime, base_url=args.base_url,
+                                 access=args.access, chat_model=args.chat_model,
+                                 embed_model=args.embed_model)
+        return wizard.run_setup(Path(args.env_file), choices,
+                                interactive_mode=wizard.should_ask(choices, args.non_interactive))
     if args.cmd == "apply-profile":
-        return apply_profile(args.name, Path(args.env_file))
+        return wizard.run_setup(Path(args.env_file), wizard.Choices(profile=args.name),
+                                interactive_mode=False)
+    if args.cmd == "ollama-env":
+        if args.all_keys:
+            print("\n".join(wizard.all_ollama_keys(wizard.load_profiles())))
+            return 0
+        values = wizard.ollama_settings(Path(args.env_file))
+        if values is None:
+            return 3
+        for k, v in values.items():
+            print(f"{k}={v}")
+        return 0
 
     settings = load_settings()
     if args.cmd == "doctor":
@@ -70,76 +105,6 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-
-# ---------------------------------------------------------------- profiles
-
-PROFILES_DIR = Path(__file__).resolve().parent.parent / "deploy" / "profiles"
-
-
-def list_profiles() -> list[str]:
-    if not PROFILES_DIR.is_dir():
-        return []
-    return sorted(p.name for p in PROFILES_DIR.iterdir() if (p / "app.env").is_file())
-
-
-def read_env(path: Path) -> dict[str, str]:
-    values = {}
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, _, value = line.partition("=")
-            values[key.strip()] = value.strip()
-    return values
-
-
-def apply_profile(name: str, env_file: Path) -> int:
-    profile = PROFILES_DIR / name / "app.env"
-    if not profile.is_file():
-        print(f"Unknown profile {name!r}. Available: {', '.join(list_profiles()) or 'none'}",
-              file=sys.stderr)
-        return 1
-    wanted = {k: v for k, v in read_env(profile).items() if v}  # never blank out a setting
-
-    if not env_file.exists():
-        example = env_file.parent / ".env.example"
-        if example.is_file():
-            shutil.copy(example, env_file)
-        else:
-            env_file.write_text("")
-        print(f"Created {env_file}")
-    lines = env_file.read_text().splitlines()
-    current = read_env(env_file)
-
-    changes = {k: v for k, v in wanted.items() if current.get(k) != v}
-    if not changes:
-        print(f"{env_file} already matches profile {name!r}.")
-        return 0
-
-    backup = env_file.with_name(f"{env_file.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
-    shutil.copy(env_file, backup)
-    try:
-        backup.chmod(0o600)  # .env can hold API keys; keep the backup private
-    except OSError:
-        pass
-
-    out, done = [], set()
-    for line in lines:
-        key = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else None
-        if key in changes:
-            if key not in done:  # drop duplicate definitions of a changed key
-                out.append(f"{key}={changes[key]}")
-                done.add(key)
-            continue
-        out.append(line)
-    missing = [k for k in changes if k not in done]
-    if missing:
-        out += ["", f"# ---- from profile {name} ----"] + [f"{k}={changes[k]}" for k in missing]
-    env_file.write_text("\n".join(out) + "\n")
-
-    print(f"Applied profile {name!r} to {env_file} (backup: {backup.name}):")
-    for k, v in changes.items():
-        print(f"  {k}: {current.get(k, '(unset)')} -> {v}")
-    return 0
 
 
 if __name__ == "__main__":
