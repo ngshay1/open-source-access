@@ -94,6 +94,74 @@ docker compose exec app python -m app.cli create-user admin --admin
 > The app prints a warning when this happens. For access beyond your office LAN, put it behind
 > a VPN (Tailscale/WireGuard) or an HTTPS reverse proxy (Caddy). Don't expose port 8000 directly.
 
+## Start automatically
+
+Run the app in the background so it starts on its own. Use the setup for your OS below.
+Re-running an installer upgrades the app and keeps your `.env` and `data/`
+(users, chats and documents). See [Choosing an OS](#choosing-an-os) if you're unsure which to use.
+
+### Linux (systemd), recommended for a dedicated office server
+
+```bash
+sudo deploy/linux/install.sh
+```
+
+The installer:
+
+- installs to `/opt/open-source-access`
+- runs the app as a locked-down `osa` system account that can only write to `data/`
+- starts the app on boot, after Ollama if Ollama is installed as a service
+- restarts the app if it crashes
+- waits until the app responds before reporting success
+
+| Task | Command |
+|---|---|
+| Change settings | `sudo nano /opt/open-source-access/.env`, then `sudo systemctl restart open-source-access` |
+| Logs | `journalctl -u open-source-access -f` |
+| Add a user | `cd /opt/open-source-access && sudo -u osa .venv/bin/python -m app.cli create-user alice` |
+| Upgrade | `git pull`, then `sudo deploy/linux/install.sh` again |
+| Remove (keeps data) | `sudo deploy/linux/install.sh --uninstall` |
+
+`INSTALL_DIR`, `SERVICE_USER` and `PYTHON` can be overridden with environment variables. On Ubuntu, install
+`python3-venv` first. If you use `ufw`, allow your LAN, e.g.
+`sudo ufw allow from 192.168.0.0/16 to any port 8000 proto tcp`.
+
+### Windows (Task Scheduler)
+
+**Personal AI PC (start when you sign in):** double-click `deploy\windows\install.cmd`. This needs no admin
+rights. The app runs in the background with no window, and logs go to `data\server.log`.
+
+**Office machine (start at boot, before anyone signs in):** run this from an *administrator* PowerShell:
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -AtStartup -WithOllama -OpenFirewall
+```
+
+- `-AtStartup` runs the app at boot under your account, without storing your password.
+- `-WithOllama` also starts Ollama at boot. The Ollama app normally only starts when someone signs in.
+- `-OpenFirewall` lets other PCs connect. It applies to private and domain networks only, not public Wi-Fi.
+  Set `HOST=0.0.0.0` and `AUTH_MODE=local` in `.env` too.
+
+| Task | How |
+|---|---|
+| Change settings | Edit `.env`, then re-run the installer to restart |
+| Stop / start | Task Scheduler → *Open Source Access*, or `Stop-ScheduledTask "Open Source Access"` |
+| Remove (keeps data) | Double-click `deploy\windows\uninstall.cmd`. Use an admin PowerShell if you used `-AtStartup` |
+
+You need Python 3.10+ from [python.org](https://www.python.org/downloads/). Tick *Add python.exe to PATH*
+when installing it.
+
+### Choosing an OS
+
+| Situation | Recommendation |
+|---|---|
+| Someone's everyday AI laptop (Intel Core Ultra, AMD Ryzen AI, Snapdragon X) | **Windows 11**, which has the most complete NPU drivers. Run Ollama natively, not in Docker |
+| Snapdragon / Arm PCs | **Windows 11**. Linux NPU support for these chips is minimal |
+| Dedicated server for the office | **Ubuntu LTS** with the systemd service or Docker Compose. It runs headless with automatic updates and has good NVIDIA/AMD/Intel GPU support |
+| Quiet, efficient office box | **Mac mini (Apple Silicon)**. Run Ollama and the app natively, because Docker on macOS can't use the GPU |
+
+RAM matters more than the OS: 16 GB handles 3–8B models, 32 GB handles 14B-class models, and 64 GB+ gives
+headroom for several users.
+
 ## Document Q&A
 
 1. Click **Documents** in the sidebar (or drag files onto the window) and upload your files.
@@ -167,7 +235,8 @@ The tests use a fake model server, so they don't need a GPU or a downloaded mode
 
 Layout: `app/config.py` (settings), `app/llm.py` (model runtime client + queue), `app/db.py` (SQLite),
 `app/auth.py` (password hashing/tokens), `app/documents.py` (text extraction + chunking),
-`app/rag.py` (indexing + hybrid search), `app/main.py` (routes), `app/cli.py` (admin CLI), `app/static/` (UI).
+`app/rag.py` (indexing + hybrid search), `app/main.py` (routes), `app/cli.py` (admin CLI), `app/static/` (UI),
+`deploy/` (Linux service and Windows startup installers).
 
 ## Roadmap
 

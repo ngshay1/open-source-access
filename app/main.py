@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -360,10 +362,21 @@ def create_app(
     return app
 
 
+def _redirect_output(path: Path) -> None:
+    """Send stdout/stderr (and so uvicorn's logs) to a file. Needed when running
+    in the background on Windows (pythonw.exe has no console at all)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = open(path, "a", buffering=1, encoding="utf-8")  # line-buffered
+    sys.stdout = sys.stderr = stream
+
+
 def run() -> None:
     import uvicorn
 
     s = load_settings()
+    log_file = os.environ.get("LOG_FILE")
+    if log_file or sys.stderr is None:
+        _redirect_output(Path(log_file) if log_file else s.data_dir / "server.log")
     if s.host not in ("127.0.0.1", "localhost", "::1") and not s.auth_enabled:
         print("WARNING: listening on the network with AUTH_MODE=none. "
               "Anyone on your network can use this. Set AUTH_MODE=local.")

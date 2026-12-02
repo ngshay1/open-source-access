@@ -1,0 +1,43 @@
+# systemd service for Open Source Access.
+# Installed by deploy/linux/install.sh; paths below are rewritten to the
+# install directory if you choose a different one.
+#
+#   sudo systemctl status open-source-access
+#   sudo systemctl restart open-source-access     # after editing .env
+#   journalctl -u open-source-access -f           # live logs
+
+[Unit]
+Description=Open Source Access (local AI chat)
+Documentation=file:///opt/open-source-access/README.md
+Wants=network-online.target
+# Start after the model server when Ollama is installed as a service
+# (harmless if it isn't).
+After=network-online.target ollama.service
+
+[Service]
+Type=simple
+User=osa
+Group=osa
+WorkingDirectory=/opt/open-source-access
+ExecStart=/opt/open-source-access/.venv/bin/python -m app.main
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=5
+
+# Hardening: the app can only write to its data folder. If you set DATA_DIR
+# or LOG_FILE in .env to another location, add it to ReadWritePaths.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/open-source-access/data
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
