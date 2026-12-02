@@ -135,6 +135,30 @@ window with the `num_ctx` model parameter if answers seem to ignore the excerpts
 NPU support changes quickly between runtime versions, so check each runtime's docs for current model support.
 As a rule of thumb, 16 GB RAM handles 3–8B models comfortably; 32 GB+ handles 14B-class models.
 
+### AMD Ryzen AI / Strix Halo setup (e.g. Corsair AI Workstation 300)
+
+The `docker-compose.yml` in this repo bundles Ollama with an NVIDIA GPU reservation, which doesn't
+apply to AMD Ryzen AI hardware (Ryzen AI Max/Max+ "Strix Halo", RDNA iGPU, XDNA NPU). Use
+[Lemonade Server](https://github.com/lemonade-sdk/lemonade) instead and run the app outside Docker:
+
+1. Install Lemonade Server (Ubuntu):
+   ```bash
+   sudo add-apt-repository ppa:lemonade-team/stable
+   sudo apt install lemonade-server
+   ```
+   It runs as a background service; its web UI and OpenAI-compatible API come up at
+   `http://localhost:13305` once installed. Use that UI (or Lemonade's own CLI/docs) to pull a model.
+2. In `.env`, point the app at it instead of Ollama:
+   ```
+   LLM_BASE_URL=http://localhost:13305/v1
+   ```
+3. Run the app with the regular (non-Docker) steps under
+   [Quick start](#quick-start-personal-ai-pc) — skip `docker compose up`, since that stack is
+   Ollama/NVIDIA-specific.
+
+NPU (XDNA) acceleration on Linux needs a separate driver + FastFlowLM setup and is newer/more manual
+than the GPU path — check Lemonade's own Linux docs for current status before relying on it.
+
 ## API
 
 All endpoints are under `/api`. When auth is on, send the session cookie or `Authorization: Bearer <token>`.
