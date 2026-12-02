@@ -9,6 +9,7 @@
 #   --profile NAME     hardware profile: default, small, medium, large, ai-workstation-300
 #   --runtime NAME     ollama, lmstudio, lemonade (or custom with --base-url URL)
 #   --access WHO       this-pc or network
+#   --https on|off     encrypt connections (recommended with --access network)
 # Settings are merged into .env (a backup is kept). When the app uses Ollama and
 # Ollama runs as a systemd service, the profile's Ollama settings go in
 # /etc/systemd/system/ollama.service.d/ (Ollama restarts only if they changed).
@@ -40,11 +41,11 @@ SETUP_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --uninstall) UNINSTALL=true ;;
-    --profile|--runtime|--access|--base-url|--chat-model|--embed-model)
+    --profile|--runtime|--access|--https|--base-url|--chat-model|--embed-model)
       [[ -n "${2:-}" ]] || die "$1 needs a value"
       [[ "$1" == --profile ]] && PROFILE="$2"
       SETUP_ARGS+=("$1" "$2"); shift ;;
-    --profile=*|--runtime=*|--access=*|--base-url=*|--chat-model=*|--embed-model=*)
+    --profile=*|--runtime=*|--access=*|--https=*|--base-url=*|--chat-model=*|--embed-model=*)
       [[ "$1" == --profile=* ]] && PROFILE="${1#*=}"
       SETUP_ARGS+=("$1") ;;
     *) die "Unknown option: $1 (see the top of this script for options)" ;;
@@ -73,6 +74,7 @@ for ((i = 0; i < ${#SETUP_ARGS[@]}; i++)); do
     --runtime) [[ "$val" =~ ^(ollama|lmstudio|lemonade|custom)$ ]] \
                  || die "Unknown runtime '$val'. Use: ollama, lmstudio, lemonade, custom" ;;
     --access)  [[ "$val" =~ ^(this-pc|network)$ ]] || die "Unknown access '$val'. Use: this-pc, network" ;;
+    --https)   [[ "$val" =~ ^(on|off)$ ]] || die "--https must be on or off" ;;
   esac
 done
 if [[ -n "$PROFILE" && ! -f "$SRC_DIR/deploy/profiles/$PROFILE/app.env" ]]; then
@@ -192,27 +194,26 @@ host=$(grep -E '^HOST=' "$INSTALL_DIR/.env" | tail -1 | cut -d= -f2- || true)
 port=$(grep -E '^PORT=' "$INSTALL_DIR/.env" | tail -1 | cut -d= -f2- || true)
 host=${host:-127.0.0.1}; port=${port:-8000}
 
-# Wait until the app actually answers (not just "process started").
-case "$host" in
-  0.0.0.0|127.0.0.1|localhost|"") check_host=127.0.0.1 ;;
-  ::|::1) check_host="[::1]" ;;
-  *) check_host="$host" ;;
-esac
+# Wait until the app actually answers (not just "process started"). wait-ready
+# reads .env, so it uses HTTPS and trusts this install's own certificate when on.
 say "Waiting for the app to respond"
-ok=false
-for _ in $(seq 1 30); do
-  if "$INSTALL_DIR/.venv/bin/python" -c "import urllib.request,sys; urllib.request.urlopen('http://${check_host}:${port}/api/health', timeout=2)" 2>/dev/null; then
-    ok=true; break
-  fi
-  sleep 1
-done
-$ok || die "The app didn't start. See: journalctl -u ${SERVICE} -n 50"
+(cd "$INSTALL_DIR" && .venv/bin/python -m app.cli wait-ready --timeout 30) \
+  || die "The app didn't start. See: journalctl -u ${SERVICE} -n 50"
 say "Open Source Access is running and will start automatically on boot."
 echo
-echo "  Open:      http://127.0.0.1:${port}"
+https=$(grep -E '^HTTPS=' "$INSTALL_DIR/.env" | tail -1 | cut -d= -f2- || true)
+scheme=http; [[ "${https,,}" =~ ^(on|true|1|yes)$ ]] && scheme=https
+echo "  Open:      ${scheme}://127.0.0.1:${port}"
 if [[ "$host" == "0.0.0.0" ]]; then
-  ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-  echo "  Network:   http://${ip:-<this-pc-ip>}:${port}"
+  # Prefer a private address: that's what staff PCs use, and what the HTTPS certificate covers.
+  ip=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' | head -1)
+  ip=${ip:-$(hostname -I 2>/dev/null | awk '{print $1}')}
+  echo "  Network:   ${scheme}://${ip:-<this-pc-ip>}:${port}"
+  if [[ $scheme == https ]]; then
+    echo "  Each PC:   install ${scheme}://${ip:-<this-pc-ip>}:${port}/ca.crt once (the login page shows how)"
+  else
+    echo "  Note:      logins cross the network unencrypted. Turn on HTTPS: sudo $0 --https on"
+  fi
   echo "  Firewall:  if ufw is enabled, allow your LAN, e.g.: sudo ufw allow from 192.168.0.0/16 to any port ${port} proto tcp"
 fi
 echo "  Settings:  sudo nano ${INSTALL_DIR}/.env   then   sudo systemctl restart ${SERVICE}"

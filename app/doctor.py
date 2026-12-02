@@ -139,9 +139,11 @@ async def _check_port(s: Settings, r: Report, transport) -> None:
         r.ok(f"Port {s.port} is free for the app")
         return
     check = "127.0.0.1" if s.host in ("0.0.0.0", "", "localhost") else s.host
+    scheme = "https" if s.https else "http"
     try:
-        async with httpx.AsyncClient(timeout=3, transport=transport) as c:
-            body = (await c.get(f"http://{check}:{s.port}/api/health")).json()
+        # Only asks "is this our app?" on this PC, so certificate checks aren't needed here.
+        async with httpx.AsyncClient(timeout=3, transport=transport, verify=False, trust_env=False) as c:
+            body = (await c.get(f"{scheme}://{check}:{s.port}/api/health")).json()
         if "queued_requests" in body:
             r.ok(f"The app is already running on port {s.port}")
             return
@@ -159,10 +161,23 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
     r.info("Settings", f"hardware profile {s.hardware_profile or '(not set)'}\nmodel server {s.llm_base_url}\nchat model {s.default_model}, "
                        f"embedding model {s.embed_model or '(none: keyword search only)'}\n"
                        f"app on {s.host}:{s.port}, AUTH_MODE={s.auth_mode}, "
-                       f"{s.max_concurrent_generations} generation(s) at once")
+                       f"{s.max_concurrent_generations} generation(s) at once, context {s.context_tokens} tokens")
     if s.host not in ("127.0.0.1", "localhost", "::1") and not s.auth_enabled:
         r.warn("Network access without login",
                "HOST lets other PCs connect but AUTH_MODE=none. Set AUTH_MODE=local.")
+    if s.https:
+        from . import tls
+
+        info = tls.describe(s.data_dir)
+        if info:
+            r.ok(f"HTTPS certificate valid until {info['expires']}",
+                 f"covers {', '.join(info['names'])}\nstaff devices install /ca.crt once")
+        else:
+            r.info("HTTPS certificate not created yet", "It is created when the app starts.")
+    elif s.host not in ("127.0.0.1", "localhost", "::1"):
+        r.warn("Office-network access without HTTPS",
+               "Logins and chats cross the network unencrypted. Set HTTPS=on "
+               "(or re-run the installer and answer yes to HTTPS).")
     url = urlsplit(s.llm_base_url)
     if url.hostname in ("localhost", "127.0.0.1", "::1") and url.port == s.port:
         r.fail("LLM_BASE_URL points at this app's own port",

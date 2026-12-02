@@ -119,6 +119,7 @@ function clearMessages() {
 
 // ---------- auth ----------
 function showAuth(setup) {
+  $("ca-help").classList.toggle("hidden", !state.config?.https);
   $("app-view").classList.add("hidden");
   $("auth-view").classList.remove("hidden");
   $("auth-title").textContent = setup ? "Create admin account" : "Sign in";
@@ -290,6 +291,11 @@ async function send(text) {
         const ev = JSON.parse(line.slice(5));
         if (ev.type === "meta") {
           state.conversationId = ev.conversation_id;
+          if (ev.history_dropped > 0) {
+            const note = el("div", "trim-note",
+              "This chat is long, so its earliest messages were left out to fit the model's memory.");
+            out.before(note);
+          }
         } else if (ev.type === "sources") {
           setSources(out, ev.sources);
         } else if (ev.type === "reasoning") {
@@ -362,6 +368,11 @@ async function loadUsers() {
     name.textContent = u.username + (u.is_admin ? " (admin)" : "");
     li.appendChild(name);
     if (u.id !== state.user.id) {
+      const actions = el("span", "user-actions");
+      const setPw = el("button", "link", "Set password");
+      setPw.onclick = () => openPasswordDialog(u);
+      actions.appendChild(setPw);
+      li.appendChild(actions);
       const del = document.createElement("button");
       del.className = "link";
       del.textContent = "Remove";
@@ -370,11 +381,55 @@ async function loadUsers() {
         await api(`/api/admin/users/${u.id}`, { method: "DELETE" });
         loadUsers();
       };
-      li.appendChild(del);
+      actions.appendChild(del);
     }
     ul.appendChild(li);
   }
 }
+
+// ---------- passwords ----------
+// forUser: null = change your own password; a user object = admin sets theirs.
+function openPasswordDialog(forUser = null) {
+  const f = $("pw-form");
+  f.reset();
+  f._forUser = forUser;
+  $("pw-error").textContent = "";
+  $("pw-title").textContent = forUser ? `Set password for ${forUser.username}` : "Change password";
+  $("pw-hint").textContent = forUser
+    ? "They will be signed out everywhere and must use the new password."
+    : "You'll stay signed in here; other devices are signed out.";
+  $("pw-current-row").classList.toggle("hidden", !!forUser);
+  f.elements.current.required = !forUser;
+  $("pw-dialog").showModal();
+}
+
+$("pw-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const pw = f.elements.new.value;
+  if (pw !== f.elements.repeat.value) {
+    $("pw-error").textContent = "The new passwords don't match.";
+    return;
+  }
+  try {
+    if (f._forUser) {
+      await api(`/api/admin/users/${f._forUser.id}/password`, {
+        method: "POST", body: JSON.stringify({ password: pw }),
+      });
+    } else {
+      await api("/api/auth/password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: f.elements.current.value, new_password: pw }),
+      });
+    }
+    $("pw-dialog").close();
+  } catch (err) {
+    $("pw-error").textContent = err.message;
+  }
+});
+$("pw-cancel").addEventListener("click", () => $("pw-dialog").close());
+$("password-btn").addEventListener("click", () => openPasswordDialog());
+
 $("admin-btn").addEventListener("click", () => { loadUsers(); $("admin-dialog").showModal(); });
 $("admin-close").addEventListener("click", () => $("admin-dialog").close());
 $("add-user-form").addEventListener("submit", async (e) => {
@@ -436,8 +491,18 @@ async function loadSystem() {
   row("Model program", info.runtime.label, info.runtime.url);
   row("Models", `Chat: ${info.models.chat}`, `Document search: ${info.models.embedding || "keyword only"}`);
   row("Who can connect", info.access.label, `${info.access.host}:${info.access.port}`);
+  if (info.https.enabled) {
+    const dd = row("HTTPS", `On · certificate valid until ${info.https.expires || "?"}`,
+      `Covers: ${(info.https.names || []).join(", ")}\nCA fingerprint (SHA-256): ${info.https.ca_fingerprint || "?"}`);
+    const a = el("a", "", "Download certificate for staff devices");
+    a.href = "/ca.crt";
+    dd.appendChild(a);
+  } else {
+    row("HTTPS", "Off", info.access.key === "network"
+      ? "Logins cross the network unencrypted. Turn on HTTPS by re-running setup." : "");
+  }
   row("Capacity", `${info.performance.max_concurrent_generations} answer(s) at once`,
-      `${info.performance.queued_requests} waiting now · ${info.performance.rag_top_k} excerpts per document question · uploads up to ${info.performance.max_upload_mb} MB`);
+      `${info.performance.queued_requests} waiting now · ${info.performance.context_tokens.toLocaleString()}-token context · ${info.performance.rag_top_k} excerpts per document question · uploads up to ${info.performance.max_upload_mb} MB`);
   box.innerHTML = "";
   box.appendChild(dl);
   $("system-hint").textContent = "To change the setup: " + info.how_to_change;

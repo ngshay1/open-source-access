@@ -3,6 +3,8 @@
     python -m app.cli create-user alice --admin
     python -m app.cli list-users
     python -m app.cli delete-user alice
+    python -m app.cli reset-password alice   # e.g. when no admin can sign in
+    python -m app.cli tls                    # HTTPS certificate status (--new-ca to replace the CA)
     python -m app.cli doctor        # check the model server, models and hardware
     python -m app.cli setup         # choose hardware profile, runtime and who can connect
     python -m app.cli setup --profile large --runtime ollama --access network   # no questions
@@ -29,6 +31,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list-users")
     d = sub.add_parser("delete-user")
     d.add_argument("username")
+    rp = sub.add_parser("reset-password", help="Set a new password (prompts) and sign the user out")
+    rp.add_argument("username")
+    tl = sub.add_parser("tls", help="Show or create the HTTPS certificates")
+    tl.add_argument("--new-ca", action="store_true",
+                    help="replace the certificate authority (every PC must install the new ca.crt)")
+    wr = sub.add_parser("wait-ready", help="Wait until the running app responds (used by installers)")
+    wr.add_argument("--timeout", type=float, default=30)
     sub.add_parser("doctor", help="Check settings, model server, models and hardware")
 
     from . import wizard
@@ -39,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--runtime", help=f"{', '.join(wizard.RUNTIMES)} or custom")
     st.add_argument("--base-url", help="server URL for --runtime custom")
     st.add_argument("--access", help=f"{' or '.join(wizard.ACCESS)}")
+    st.add_argument("--https", choices=["on", "off"], help="encrypt connections (for office-network access)")
     st.add_argument("--chat-model", help="override the profile's chat model")
     st.add_argument("--embed-model", help="override the profile's embedding model")
     st.add_argument("--non-interactive", action="store_true", help="never ask questions")
@@ -57,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "setup":
         choices = wizard.Choices(profile=args.profile, runtime=args.runtime, base_url=args.base_url,
                                  access=args.access, chat_model=args.chat_model,
-                                 embed_model=args.embed_model)
+                                 embed_model=args.embed_model, https=args.https)
         return wizard.run_setup(Path(args.env_file), choices,
                                 interactive_mode=wizard.should_ask(choices, args.non_interactive))
     if args.cmd == "apply-profile":
@@ -75,6 +85,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     settings = load_settings()
+    if args.cmd == "tls":
+        return tls_command(settings, args.new_ca)
+    if args.cmd == "wait-ready":
+        return 0 if wait_ready(settings, args.timeout) else 1
     if args.cmd == "doctor":
         from .doctor import main as doctor
 
@@ -95,6 +109,18 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "list-users":
         for u in db.list_users():
             print(f"{u['username']}{'  (admin)' if u['is_admin'] else ''}")
+    elif args.cmd == "reset-password":
+        user = db.get_user_by_name(args.username)
+        if not user:
+            print("No such user", file=sys.stderr)
+            return 1
+        pw = getpass.getpass("New password (min 8 chars): ")
+        if len(pw) < 8 or pw != getpass.getpass("Repeat: "):
+            print("Passwords too short or don't match", file=sys.stderr)
+            return 1
+        db.update_password(user["id"], auth.hash_password(pw))
+        db.delete_user_sessions(user["id"])
+        print(f"Password changed for {args.username!r}; they are signed out everywhere.")
     elif args.cmd == "delete-user":
         user = db.get_user_by_name(args.username)
         if not user:
@@ -105,6 +131,63 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+
+
+def app_url(settings, path: str = "") -> str:
+    host = settings.host
+    host = "127.0.0.1" if host in ("0.0.0.0", "", "localhost") else ("[::1]" if host in ("::", "::1") else host)
+    return f"{'https' if settings.https else 'http'}://{host}:{settings.port}{path}"
+
+
+def ssl_context(settings):
+    """Trust exactly this install's CA when checking our own HTTPS."""
+    import ssl
+
+    from . import tls
+
+    ctx = ssl.create_default_context()
+    ca = tls.files_for(settings.data_dir).ca_cert
+    if ca.is_file():
+        ctx.load_verify_locations(cafile=str(ca))
+    return ctx
+
+
+def wait_ready(settings, timeout: float) -> bool:
+    import time
+    import urllib.request
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            ctx = ssl_context(settings) if settings.https else None
+            with urllib.request.urlopen(app_url(settings, "/api/health"), timeout=2, context=ctx):
+                return True
+        except OSError:
+            time.sleep(1)
+    print(f"The app didn't respond at {app_url(settings)} within {timeout:.0f}s.", file=sys.stderr)
+    return False
+
+
+def tls_command(settings, new_ca: bool) -> int:
+    from . import tls
+
+    files = tls.files_for(settings.data_dir)
+    if new_ca:
+        files.ca_cert.unlink(missing_ok=True)
+        files.ca_key.unlink(missing_ok=True)
+    tls.ensure_certificates(settings.data_dir, list(settings.tls_hostnames))
+    info = tls.describe(settings.data_dir)
+    print(f"Certificate files:    {files.directory}")
+    print(f"Covers:               {', '.join(info['names'])}")
+    print(f"Valid until:          {info['expires']} (renewed automatically)")
+    print(f"CA fingerprint:       {info['ca_fingerprint']}")
+    where = tls.lan_address() or tls._hostname()
+    print(f"Staff PCs install:    https://{where}:{settings.port}/ca.crt  (once; the login page shows how)")
+    if new_ca:
+        print("New certificate authority created: restart the app, and install the new ca.crt on every PC.")
+    if not settings.https:
+        print("Note: HTTPS is off. Set HTTPS=on in .env (or re-run setup) to use these.")
+    return 0
 
 
 if __name__ == "__main__":

@@ -41,6 +41,13 @@ class Settings:
     chunk_size: int = 1000
     chunk_overlap: int = 150
     max_upload_mb: int = 25
+    # How many tokens the model can take in at once (match OLLAMA_CONTEXT_LENGTH).
+    # Chat history is trimmed to fit; see app/context.py.
+    context_tokens: int = 4096
+    # Serve over HTTPS with a local certificate authority (see app/tls.py).
+    https: bool = False
+    # Extra names for the HTTPS certificate, e.g. "ai.office.lan" (comma-separated).
+    tls_hostnames: tuple[str, ...] = ()
     # Name of the hardware profile chosen at setup (deploy/profiles/<name>); informational.
     hardware_profile: str = ""
 
@@ -83,5 +90,8 @@ def load_settings(env_file: str | None = ".env") -> Settings:
         chunk_size=max(200, int(e("CHUNK_SIZE", "1000"))),
         chunk_overlap=max(0, int(e("CHUNK_OVERLAP", "150"))),
         max_upload_mb=max(1, int(e("MAX_UPLOAD_MB", "25"))),
+        context_tokens=max(1024, int(e("CONTEXT_TOKENS", "4096"))),
+        https=e("HTTPS", "off").strip().lower() in ("on", "true", "1", "yes"),
+        tls_hostnames=tuple(h.strip() for h in e("TLS_HOSTNAMES", "").split(",") if h.strip()),
         hardware_profile=e("HARDWARE_PROFILE", ""),
     )

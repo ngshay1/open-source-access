@@ -40,7 +40,7 @@ def test_profiles_are_complete_and_consistent():
     profiles = wizard.load_profiles()
     assert list(profiles) == ["default", "small", "medium", "large", "ai-workstation-300"]
     tuning = {"DEFAULT_MODEL", "EMBED_MODEL", "MAX_CONCURRENT_GENERATIONS", "QUEUE_TIMEOUT_SECONDS",
-              "RAG_TOP_K", "CHUNK_SIZE", "CHUNK_OVERLAP", "MAX_UPLOAD_MB"}
+              "RAG_TOP_K", "CHUNK_SIZE", "CHUNK_OVERLAP", "MAX_UPLOAD_MB", "CONTEXT_TOKENS"}
     for name, p in profiles.items():
         assert set(p.app) == tuning, name  # every profile sets every tuning key, so switching is clean
         assert p.title and p.summary, name
@@ -162,8 +162,8 @@ def test_interactive_fresh_install_accepts_recommendations(env):
 
 
 def test_interactive_lm_studio_picks_installed_models(env):
-    # profile 'small' (2), LM Studio (2), first installed chat model (1), network (2), apply
-    fake_input, _ = scripted(["2", "2", "1", "2", "y"])
+    # profile 'small' (2), LM Studio (2), first installed chat model (1), network (2), HTTPS (Enter), apply
+    fake_input, prompts = scripted(["2", "2", "1", "2", "", "y"])
     out = []
     wizard.run_setup(env, Choices(), interactive_mode=True, input_fn=fake_input, out=out.append,
                      hw=WS300, transport=models_server("qwen/qwen3-8b", "text-embedding-nomic-embed-text-v1.5"))
@@ -173,6 +173,26 @@ def test_interactive_lm_studio_picks_installed_models(env):
     assert v["DEFAULT_MODEL"] == "qwen/qwen3-8b"          # LM Studio's own name
     assert v["EMBED_MODEL"] == "text-embedding-nomic-embed-text-v1.5"
     assert v["HOST"] == "0.0.0.0" and v["AUTH_MODE"] == "local"
+    assert v["HTTPS"] == "on"  # recommended (default yes) when opening up to the network
+    assert any(p.startswith("Use HTTPS?") and "[Y/n]" in p for p in prompts)
+
+
+def test_https_choices(env):
+    wizard.run_setup(env, Choices(access="network", https="on"), interactive_mode=False, out=lambda s: None)
+    assert wizard.read_env(env)["HTTPS"] == "on"
+    # Re-running with network access already on: the HTTPS default follows the current setting
+    wizard.run_setup(env, Choices(https="off"), interactive_mode=False, out=lambda s: None)
+    fake_input, prompts = scripted(["y", "", "", "", "", "", ""])
+    wizard.run_setup(env, Choices(), interactive_mode=True, input_fn=fake_input, out=lambda s: None, hw=WS300,
+                     transport=models_server("gpt-oss:120b", "nomic-embed-text"))
+    assert any(p.startswith("Use HTTPS?") and "[y/N]" in p for p in prompts)
+    # Choosing "this PC only" turns HTTPS off (nothing crosses the network)
+    fake_input, _ = scripted(["y", "", "", "1", ""])
+    wizard.run_setup(env, Choices(), interactive_mode=True, input_fn=fake_input, out=lambda s: None, hw=WS300,
+                     transport=models_server("gpt-oss:120b", "nomic-embed-text"))
+    assert wizard.read_env(env)["HTTPS"] == "off" and wizard.read_env(env)["HOST"] == "127.0.0.1"
+    out = []
+    assert wizard.run_setup(env, Choices(https="maybe"), interactive_mode=False, out=out.append) == 1
 
 
 def test_interactive_ollama_missing_model_shows_pull_command(env):

@@ -21,16 +21,25 @@ def fake_server(request):
     return httpx.Response(200, text=body + "data: [DONE]\n\n")
 
 
+def free_port():
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 def client(tmp_path, monkeypatch, **overrides):
     large = wizard.load_profiles()["large"].app
     s = Settings(
         llm_base_url="http://localhost:11434/v1", llm_api_key="", default_model=large["DEFAULT_MODEL"],
-        host="0.0.0.0", port=8000, data_dir=tmp_path, auth_mode="local", session_hours=1,
+        host="0.0.0.0", port=free_port(), data_dir=tmp_path, auth_mode="local", session_hours=1,
         max_concurrent_generations=int(large["MAX_CONCURRENT_GENERATIONS"]),
         queue_timeout_seconds=float(large["QUEUE_TIMEOUT_SECONDS"]), system_prompt="t",
         embed_model=large["EMBED_MODEL"], rag_top_k=int(large["RAG_TOP_K"]),
         chunk_size=int(large["CHUNK_SIZE"]), chunk_overlap=int(large["CHUNK_OVERLAP"]),
-        max_upload_mb=int(large["MAX_UPLOAD_MB"]), hardware_profile="")
+        max_upload_mb=int(large["MAX_UPLOAD_MB"]), context_tokens=int(large["CONTEXT_TOKENS"]),
+        hardware_profile="")
     s = dataclasses.replace(s, **overrides)
     monkeypatch.setattr(wizard, "detect_hardware", lambda: wizard.Hardware(
         "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S", 128 * wizard.GB, None, True))

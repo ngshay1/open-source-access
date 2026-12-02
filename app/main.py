@@ -16,12 +16,14 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, doctor, wizard
+from . import auth, doctor, tls, wizard
 from .config import Settings, load_settings
 from .db import LOCAL_USER_ID, Database
 from .documents import SUPPORTED_EXTENSIONS
 from .llm import LLMClient, LLMError
+from .context import fit
 from .rag import DocumentIndex, build_context_prompt
+from .ratelimit import LoginLimiter
 
 STATIC_DIR = Path(__file__).parent / "static"
 COOKIE = "osa_session"
@@ -36,6 +38,15 @@ class LoginBody(BaseModel):
 class NewUserBody(LoginBody):
     password: str = Field(min_length=8, max_length=256)
     is_admin: bool = False
+
+
+class PasswordChangeBody(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
+
+
+class PasswordSetBody(BaseModel):
+    password: str = Field(min_length=8, max_length=256)
 
 
 class ChatBody(BaseModel):
@@ -71,6 +82,10 @@ def create_app(
         transport=transport,
     )
     index = DocumentIndex(db, llm, settings)
+    limiter = LoginLimiter()
+    # Checked against when a username doesn't exist, so a wrong username takes as
+    # long as a wrong password (timing doesn't reveal which usernames exist).
+    dummy_hash = auth.hash_password(auth.new_token())
     hardware: list[wizard.Hardware] = []  # detected once, on first use (may call nvidia-smi)
 
     @asynccontextmanager
@@ -81,6 +96,7 @@ def create_app(
 
     app = FastAPI(title="Open Source Access", lifespan=lifespan)
     app.state.settings, app.state.db, app.state.llm, app.state.index = settings, db, llm, index
+    app.state.limiter = limiter
 
     # ---------- auth helpers ----------
     def current_user(request: Request) -> dict:
@@ -100,11 +116,24 @@ def create_app(
             raise HTTPException(403, "Admin only")
         return user
 
+    def client_address(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def check_limit(username: str, request: Request) -> None:
+        wait = limiter.retry_after(username, client_address(request))
+        if wait is not None:
+            minutes = max(1, round(wait / 60))
+            raise HTTPException(
+                429, f"Too many failed attempts. Try again in about {minutes} minute"
+                     f"{'s' if minutes != 1 else ''}.",
+                headers={"Retry-After": str(int(wait) + 1)},
+            )
+
     def start_session(response: Response, user_id: str) -> str:
         token = auth.new_token()
         db.create_session(token, user_id, time.time() + settings.session_hours * 3600)
         response.set_cookie(
-            COOKIE, token, httponly=True, samesite="strict",
+            COOKIE, token, httponly=True, samesite="strict", secure=settings.https,
             max_age=settings.session_hours * 3600,
         )
         return token
@@ -116,9 +145,19 @@ def create_app(
             "auth_mode": settings.auth_mode,
             "default_model": settings.default_model,
             "needs_setup": settings.auth_enabled and db.count_users() == 0,
+            "https": settings.https,
             "max_upload_mb": settings.max_upload_mb,
             "document_types": sorted(SUPPORTED_EXTENSIONS),
         }
+
+    @app.get("/ca.crt")
+    async def ca_certificate():
+        """Public: staff install this once so browsers trust the app's HTTPS."""
+        ca = tls.files_for(settings.data_dir).ca_cert
+        if not settings.https or not ca.is_file():
+            raise HTTPException(404, "HTTPS is not enabled")
+        return FileResponse(ca, media_type="application/x-x509-ca-cert",
+                            filename="open-source-access-ca.crt")
 
     @app.get("/api/health")
     async def health():
@@ -134,9 +173,12 @@ def create_app(
         """Create the first admin. Only allowed from the PC itself, and only once."""
         if not settings.auth_enabled:
             raise HTTPException(400, "Auth is disabled (AUTH_MODE=none)")
+        check_limit("(setup)", request)
         if db.count_users() > 0:
+            limiter.failed("(setup)", client_address(request))
             raise HTTPException(409, "Already set up")
         if request.client and request.client.host not in LOCALHOSTS:
+            limiter.failed("(setup)", client_address(request))
             raise HTTPException(
                 403,
                 "First-time setup must be done on the host PC, or run: "
@@ -149,12 +191,16 @@ def create_app(
         return {"username": body.username, "is_admin": True}
 
     @app.post("/api/auth/login")
-    async def login(body: LoginBody, response: Response):
+    async def login(body: LoginBody, request: Request, response: Response):
         if not settings.auth_enabled:
             raise HTTPException(400, "Auth is disabled (AUTH_MODE=none)")
+        check_limit(body.username, request)
         user = db.get_user_by_name(body.username)
-        if not user or not auth.verify_password(body.password, user["password_hash"]):
+        ok = auth.verify_password(body.password, user["password_hash"] if user else dummy_hash)
+        if not (user and ok):
+            limiter.failed(body.username, client_address(request))
             raise HTTPException(401, "Invalid username or password")
+        limiter.succeeded(body.username, client_address(request))
         token = start_session(response, user["id"])
         return {"username": user["username"], "is_admin": bool(user["is_admin"]), "token": token}
 
@@ -170,6 +216,23 @@ def create_app(
     async def me(user: dict = Depends(current_user)):
         return user
 
+    @app.post("/api/auth/password")
+    async def change_password(body: PasswordChangeBody, request: Request, response: Response,
+                              user: dict = Depends(current_user)):
+        """Change your own password. Signs you out everywhere else."""
+        if not settings.auth_enabled:
+            raise HTTPException(400, "Auth is disabled (AUTH_MODE=none)")
+        check_limit(user["username"], request)
+        row = db.get_user(user["id"])
+        if not auth.verify_password(body.current_password, row["password_hash"]):
+            limiter.failed(user["username"], client_address(request))
+            # 403, not 401: the web app treats 401 as "signed out"
+            raise HTTPException(403, "Current password is wrong")
+        db.update_password(user["id"], auth.hash_password(body.new_password))
+        db.delete_user_sessions(user["id"])
+        token = start_session(response, user["id"])  # stay signed in here
+        return {"ok": True, "token": token}
+
     # ---------- admin: system status (read-only) ----------
     def tuning_values() -> dict[str, str]:
         return {
@@ -178,6 +241,7 @@ def create_app(
             "QUEUE_TIMEOUT_SECONDS": f"{settings.queue_timeout_seconds:g}",
             "RAG_TOP_K": str(settings.rag_top_k), "CHUNK_SIZE": str(settings.chunk_size),
             "CHUNK_OVERLAP": str(settings.chunk_overlap), "MAX_UPLOAD_MB": str(settings.max_upload_mb),
+            "CONTEXT_TOKENS": str(settings.context_tokens),
             "HARDWARE_PROFILE": settings.hardware_profile,
         }
 
@@ -207,8 +271,11 @@ def create_app(
             "access": {"key": access, "label": wizard.ACCESS[access][0],
                        "host": settings.host, "port": settings.port},
             "models": {"chat": settings.default_model, "embedding": settings.embed_model or None},
+            "https": ({"enabled": True, **(tls.describe(settings.data_dir) or {})}
+                      if settings.https else {"enabled": False}),
             "performance": {"max_concurrent_generations": settings.max_concurrent_generations,
                             "queued_requests": llm.waiting, "rag_top_k": settings.rag_top_k,
+                            "context_tokens": settings.context_tokens,
                             "max_upload_mb": settings.max_upload_mb},
             "hardware": {"description": hw.describe(), "cpu": hw.cpu,
                          "ram_gb": round(hw.ram / wizard.GB) if hw.ram else None,
@@ -238,6 +305,15 @@ def create_app(
             raise HTTPException(409, "Username taken")
         uid = db.create_user(body.username, auth.hash_password(body.password), body.is_admin)
         return {"id": uid, "username": body.username, "is_admin": body.is_admin}
+
+    @app.post("/api/admin/users/{user_id}/password")
+    async def set_user_password(user_id: str, body: PasswordSetBody, _: dict = Depends(admin_user)):
+        """Admin sets a new password for a user, e.g. a forgotten one. Signs them out everywhere."""
+        if not db.get_user(user_id):
+            raise HTTPException(404, "No such user")
+        db.update_password(user_id, auth.hash_password(body.password))
+        db.delete_user_sessions(user_id)
+        return {"ok": True}
 
     @app.delete("/api/admin/users/{user_id}")
     async def remove_user(user_id: str, admin: dict = Depends(admin_user)):
@@ -365,7 +441,6 @@ def create_app(
         db.add_message(cid, "user", body.message)
 
         sources: list[dict] = []
-        context: list[dict] = []
         if body.use_documents:
             # Include the previous question so follow-ups ("and for 2024?") still
             # find the right passages.
@@ -373,27 +448,33 @@ def create_app(
             sources = await index.search(
                 user["id"], "\n".join([*prev, body.message]), doc_ids=body.document_ids
             )
-            context = [{
-                "role": "system",
-                "content": build_context_prompt(sources) if sources else
-                "The user asked you to answer from their documents, but no relevant "
-                "excerpts were found. Say so, then answer from general knowledge if you can, "
-                "making clear it isn't from their documents.",
-            }]
+
+        def sources_prompt(kept: list[dict]) -> str:
+            if kept:
+                return build_context_prompt(kept)
+            return ("The user asked you to answer from their documents, but no relevant "
+                    "excerpts were found. Say so, then answer from general knowledge if you can, "
+                    "making clear it isn't from their documents.")
+
+        # Fit everything into the model's context window (drops old turns first).
+        fitted = fit(
+            system_prompt=settings.system_prompt, history=history, question=body.message,
+            sources=sources, build_sources_prompt=sources_prompt if body.use_documents else None,
+            context_tokens=settings.context_tokens,
+        )
+        messages = fitted.messages
         public_sources = [
             {k: s[k] for k in ("n", "document_id", "filename", "page")} | {"snippet": s["text"][:300]}
-            for s in sources
+            for s in fitted.sources
         ]
-
-        messages = [{"role": "system", "content": settings.system_prompt}, *history,
-                    *context, {"role": "user", "content": body.message}]
         options = {"temperature": body.temperature} if body.temperature is not None else {}
 
         def sse(obj: dict) -> str:
             return f"data: {json.dumps(obj)}\n\n"
 
         async def events():
-            yield sse({"type": "meta", "conversation_id": cid, "model": model})
+            yield sse({"type": "meta", "conversation_id": cid, "model": model,
+                       "history_dropped": fitted.history_dropped})
             if body.use_documents:
                 yield sse({"type": "sources", "sources": public_sources})
             parts: list[str] = []
@@ -447,7 +528,14 @@ def run() -> None:
     if s.host not in ("127.0.0.1", "localhost", "::1") and not s.auth_enabled:
         print("WARNING: listening on the network with AUTH_MODE=none. "
               "Anyone on your network can use this. Set AUTH_MODE=local.")
-    uvicorn.run(create_app(s), host=s.host, port=s.port)
+    ssl = {}
+    if s.https:
+        files = tls.ensure_certificates(s.data_dir, list(s.tls_hostnames))
+        ssl = {"ssl_certfile": str(files.cert), "ssl_keyfile": str(files.key)}
+    elif s.host not in ("127.0.0.1", "localhost", "::1"):
+        print("Note: office-network access without HTTPS; logins cross the network unencrypted. "
+              "Set HTTPS=on (or re-run setup).")
+    uvicorn.run(create_app(s), host=s.host, port=s.port, **ssl)
 
 
 if __name__ == "__main__":

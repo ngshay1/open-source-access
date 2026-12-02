@@ -280,6 +280,7 @@ class Choices:
     access: str | None = None
     chat_model: str | None = None
     embed_model: str | None = None
+    https: str | None = None  # "on" / "off"
 
 
 def build_changes(c: Choices, profiles: dict[str, Profile], current: dict[str, str]) -> dict[str, str]:
@@ -306,6 +307,10 @@ def build_changes(c: Choices, profiles: dict[str, Profile], current: dict[str, s
         if c.access not in ACCESS:
             raise SetupError(f"Unknown access {c.access!r}. Use: {', '.join(ACCESS)}")
         changes.update(ACCESS[c.access][1])
+    if c.https:
+        if c.https not in ("on", "off"):
+            raise SetupError(f"--https must be on or off, not {c.https!r}")
+        changes["HTTPS"] = c.https
     if c.chat_model:
         changes["DEFAULT_MODEL"] = c.chat_model
     if c.embed_model:
@@ -419,8 +424,19 @@ def interactive(env_file: Path, profiles: dict[str, Profile], ask: Asker,
             out("  Note: with logins off, people's existing chats and documents are hidden "
                 "(not deleted) until you switch back.")
 
+    # 5. HTTPS (only matters when other PCs connect)
+    https = "off"
+    if access == "network":
+        currently_on = current.get("HTTPS", "off").lower() in ("on", "true", "1", "yes")
+        out("")
+        out("HTTPS encrypts logins and chats on the office network. Each PC installs this app's")
+        out("certificate once (the login page shows how).")
+        # Recommend it when newly opening up to the network; otherwise keep what's set.
+        default = True if cur_access != "network" else currently_on
+        https = "on" if ask.yes("Use HTTPS? (recommended)", default) else "off"
+
     return Choices(profile=profile, runtime=runtime, base_url=base_url if runtime == "custom" else None,
-                   access=access, chat_model=chat_model, embed_model=embed_model)
+                   access=access, chat_model=chat_model, embed_model=embed_model, https=https)
 
 
 def run_setup(env_file: Path, choices: Choices, *, interactive_mode: bool,
