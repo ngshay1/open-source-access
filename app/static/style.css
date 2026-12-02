@@ -64,6 +64,14 @@ dialog::backdrop { background: rgb(0 0 0 / 0.4); }
 #add-user-form { display: grid; gap: 8px; }
 .inline { display: flex; gap: 6px; align-items: center; }
 
+/* ---- reasoning models ---- */
+.thinking { max-width: 820px; width: 100%; margin: 0 auto -6px; font-size: 13px; color: var(--muted); }
+.thinking summary { cursor: pointer; user-select: none; }
+.thinking[open] summary { animation: pulse 1.6s ease-in-out infinite; }
+.thinking.done summary { animation: none; }
+.thinking-body { white-space: pre-wrap; border-left: 2px solid var(--border); padding: 4px 0 4px 12px; margin-top: 6px; max-height: 220px; overflow-y: auto; }
+@keyframes pulse { 50% { opacity: 0.55; } }
+
 /* ---- documents ---- */
 #docs-btn { text-align: left; }
 .toggle { font-size: 14px; white-space: nowrap; }

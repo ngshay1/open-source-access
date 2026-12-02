@@ -155,16 +155,30 @@ async function loadModels() {
   const sel = $("model-select");
   try {
     const { models, default: def } = await api("/api/models");
+    // Embedding models (used for document search) can't chat; keep them out of the picker.
+    const chat = models.filter((m) => !/embed|bge-|e5-|minilm/i.test(m));
     sel.innerHTML = "";
-    const list = models.includes(def) ? models : [def, ...models];
-    for (const m of list) sel.add(new Option(m, m, false, m === def));
-    setStatus(true, `${models.length} model(s) available`);
+    for (const m of chat) sel.add(new Option(m, m));
+    const saved = store.get("model");
+    // Prefer the user's last choice, then the configured default, then whatever is installed.
+    const pick = [saved, def].find((m) => m && chat.includes(m)) || chat[0];
+    if (pick) sel.value = pick;
+    if (!chat.length) {
+      sel.add(new Option(def));
+      setStatus(false, "No chat models installed");
+    } else if (!chat.includes(def)) {
+      setStatus(true, `${chat.length} model(s); default ${def} not installed`);
+    } else {
+      setStatus(true, `${chat.length} model(s) available`);
+    }
   } catch (err) {
     sel.innerHTML = "";
     sel.add(new Option(state.config.default_model));
     setStatus(false, "Model server offline");
   }
 }
+
+$("model-select").addEventListener("change", (e) => store.set("model", e.target.value));
 
 function setStatus(ok, text) {
   const s = $("server-status");
@@ -232,6 +246,15 @@ async function send(text) {
   const out = addMessage("assistant", "");
   out.classList.add("cursor");
   let reply = "";
+  let thinking = null; // { box, body, started } while a reasoning model thinks
+  const finishThinking = () => {
+    if (!thinking || thinking.done) return;
+    thinking.done = true;
+    thinking.box.open = false;
+    thinking.box.classList.add("done");
+    const secs = Math.max(1, Math.round((Date.now() - thinking.started) / 1000));
+    thinking.box.querySelector("summary").textContent = `Thought for ${secs}s`;
+  };
   state.controller = new AbortController();
   setBusy(true);
   try {
@@ -269,7 +292,20 @@ async function send(text) {
           state.conversationId = ev.conversation_id;
         } else if (ev.type === "sources") {
           setSources(out, ev.sources);
+        } else if (ev.type === "reasoning") {
+          if (!thinking) {
+            const box = document.createElement("details");
+            box.className = "thinking";
+            box.open = true;
+            box.innerHTML = "<summary>Thinking…</summary><div class=\"thinking-body\"></div>";
+            out.before(box);
+            thinking = { box, body: box.querySelector(".thinking-body"), started: Date.now() };
+          }
+          thinking.body.textContent += ev.text;
+          thinking.body.scrollTop = thinking.body.scrollHeight;
+          scrollDown();
         } else if (ev.type === "token") {
+          finishThinking();
           reply += ev.text;
           renderText(out, reply);
           scrollDown();
@@ -284,6 +320,7 @@ async function send(text) {
       out.textContent = (reply ? reply + "\n\n" : "") + "⚠ " + err.message;
     }
   } finally {
+    finishThinking();
     out.classList.remove("cursor");
     state.controller = null;
     setBusy(false);

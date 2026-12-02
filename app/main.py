@@ -335,7 +335,11 @@ def create_app(
                 yield sse({"type": "sources", "sources": public_sources})
             parts: list[str] = []
             try:
-                async for text in llm.stream_chat(model, messages, **options):
+                async for kind, text in llm.stream_chat(model, messages, **options):
+                    if kind == "reasoning":
+                        # Shown live, but not saved or sent back to the model later.
+                        yield sse({"type": "reasoning", "text": text})
+                        continue
                     parts.append(text)
                     yield sse({"type": "token", "text": text})
                 yield sse({"type": "done"})

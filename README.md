@@ -23,6 +23,7 @@ without changing any code.
 ## Features
 
 - Chat UI with streaming responses, a model picker, a stop button and saved conversations
+- Works with **reasoning models** (gpt-oss, Qwen3, DeepSeek-R1): their thinking shows in a collapsible box above the answer
 - **Document Q&A:** upload PDF, Word, text, Markdown or CSV files and ask questions about them.
   Answers cite their sources, and each citation opens the original file at the right PDF page.
 - Two modes: `AUTH_MODE=none` (personal PC, no login) or `AUTH_MODE=local` (user accounts)
@@ -100,6 +101,16 @@ Run the app in the background so it starts on its own. Use the setup for your OS
 Re-running an installer upgrades the app and keeps your `.env` and `data/`
 (users, chats and documents). See [Choosing an OS](#choosing-an-os) if you're unsure which to use.
 
+**Hardware profiles** apply tuned settings for a specific machine: `--profile NAME` on Linux, or
+`-HardwareProfile NAME` on Windows. Available:
+
+- `ai-workstation-300`: Corsair AI Workstation 300 / Ryzen AI Max+ 395 with 128 GB.
+  See the [setup guide](docs/corsair-ai-workstation-300.md).
+
+**Check an install** with `python -m app.cli doctor`. It tests the model server, the chat and embedding
+models (including a real generation, with speed), the port, the data folder and GPU memory, and says
+what to fix.
+
 ### Linux (systemd), recommended for a dedicated office server
 
 ```bash
@@ -162,6 +173,10 @@ when installing it.
 RAM matters more than the OS: 16 GB handles 3–8B models, 32 GB handles 14B-class models, and 64 GB+ gives
 headroom for several users.
 
+**AMD Ryzen AI Max machines** (Strix Halo, e.g. the Corsair AI Workstation 300) work well with either OS.
+Windows 11 is the simplest. On Linux, raise the GPU memory limit first. The
+[setup guide](docs/corsair-ai-workstation-300.md) covers both.
+
 ## Document Q&A
 
 1. Click **Documents** in the sidebar (or drag files onto the window) and upload your files.
@@ -212,7 +227,7 @@ All endpoints are under `/api`. When auth is on, send the session cookie or `Aut
 |---|---|---|
 | GET | `/api/health` | App status, whether the model server is reachable, and the queue length |
 | GET | `/api/models` | Models installed in the runtime |
-| POST | `/api/chat` | `{message, conversation_id?, model?, temperature?, use_documents?, document_ids?}`. Returns a Server-Sent Events stream of `meta`, `sources` (when `use_documents` is set), `token`, then `done` or `error` events |
+| POST | `/api/chat` | `{message, conversation_id?, model?, temperature?, use_documents?, document_ids?}`. Returns a Server-Sent Events stream of `meta`, `sources` (when `use_documents` is set), `reasoning` (thinking models), `token`, then `done` or `error` events |
 | GET/POST | `/api/documents` | List documents, or upload one (multipart `file`, optional `shared`) |
 | DELETE | `/api/documents/{id}` | Delete a document (owner, or an admin) |
 | GET | `/api/documents/{id}/file` | Download or view the original file |
@@ -236,7 +251,8 @@ The tests use a fake model server, so they don't need a GPU or a downloaded mode
 Layout: `app/config.py` (settings), `app/llm.py` (model runtime client + queue), `app/db.py` (SQLite),
 `app/auth.py` (password hashing/tokens), `app/documents.py` (text extraction + chunking),
 `app/rag.py` (indexing + hybrid search), `app/main.py` (routes), `app/cli.py` (admin CLI), `app/static/` (UI),
-`deploy/` (Linux service and Windows startup installers).
+`app/doctor.py` (install checks), `deploy/` (Linux service and Windows startup installers, plus hardware
+profiles in `deploy/profiles/`), `docs/` (hardware guides).
 
 ## Roadmap
 

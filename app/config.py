@@ -11,12 +11,15 @@ def _load_dotenv(path: Path) -> None:
     """Minimal .env loader so we don't need python-dotenv. Real env vars win."""
     if not path.is_file():
         return
+    values: dict[str, str] = {}
     for line in path.read_text().splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        values[key.strip()] = value.strip().strip('"').strip("'")  # later lines win
+    for key, value in values.items():
+        os.environ.setdefault(key, value)
 
 
 @dataclass(frozen=True)

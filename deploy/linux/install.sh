@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # Install (or upgrade) Open Source Access as a systemd service that starts on boot.
 #
-#   sudo deploy/linux/install.sh               # install or upgrade
-#   sudo deploy/linux/install.sh --uninstall   # remove the service (keeps your data)
+#   sudo deploy/linux/install.sh                                # install or upgrade
+#   sudo deploy/linux/install.sh --profile ai-workstation-300   # + tuned settings for that machine
+#   sudo deploy/linux/install.sh --uninstall                    # remove the service (keeps your data)
+#
+# --profile NAME applies deploy/profiles/NAME: app settings are merged into .env
+# (a backup is kept) and, if Ollama runs as a systemd service, its settings go in
+# /etc/systemd/system/ollama.service.d/ and Ollama is restarted.
 #
 # Options (environment variables):
 #   INSTALL_DIR=/opt/open-source-access   where the app is installed
@@ -25,16 +30,34 @@ die()  { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "Run with sudo: sudo $0 $*"
 command -v systemctl >/dev/null || die "systemd is required (systemctl not found)."
 
-if [[ "${1:-}" == "--uninstall" ]]; then
+PROFILE=""
+UNINSTALL=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --uninstall) UNINSTALL=true ;;
+    --profile) [[ -n "${2:-}" ]] || die "--profile needs a name"; PROFILE="$2"; shift ;;
+    --profile=*) PROFILE="${1#*=}" ;;
+    *) die "Unknown option: $1 (use --profile NAME or --uninstall)" ;;
+  esac
+  shift
+done
+
+if $UNINSTALL; then
   say "Stopping and removing the ${SERVICE} service"
   systemctl disable --now "$SERVICE" 2>/dev/null || true
   rm -f "$UNIT_PATH"
+  if [[ -f /etc/systemd/system/ollama.service.d/50-open-source-access.conf ]]; then
+    rm -f /etc/systemd/system/ollama.service.d/50-open-source-access.conf
+    say "Removed the Ollama settings added by --profile (restart Ollama to apply)"
+  fi
   systemctl daemon-reload
   say "Done. Your app files and data are still in ${INSTALL_DIR}."
   say "To delete everything: sudo rm -rf ${INSTALL_DIR} && sudo userdel ${SERVICE_USER}"
   exit 0
 fi
-[[ -z "${1:-}" ]] || die "Unknown option: $1 (use --uninstall or no option)"
+if [[ -n "$PROFILE" && ! -f "$SRC_DIR/deploy/profiles/$PROFILE/app.env" ]]; then
+  die "Unknown profile '$PROFILE'. Available: $(ls "$SRC_DIR/deploy/profiles" 2>/dev/null | tr '\n' ' ')"
+fi
 
 # ---- checks -----------------------------------------------------------------
 command -v "$PYTHON" >/dev/null || die "$PYTHON not found. Install Python 3.10+ (Ubuntu: sudo apt install python3 python3-venv)."
@@ -73,6 +96,31 @@ say "Installing Python dependencies (this can take a minute)"
 [[ -x "$INSTALL_DIR/.venv/bin/python" ]] || "$PYTHON" -m venv "$INSTALL_DIR/.venv"
 "$INSTALL_DIR/.venv/bin/pip" install --quiet --upgrade pip
 "$INSTALL_DIR/.venv/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
+
+# ---- hardware profile -------------------------------------------------------
+OLLAMA_DROPIN_DIR=/etc/systemd/system/ollama.service.d
+if [[ -n "$PROFILE" ]]; then
+  say "Applying hardware profile '${PROFILE}'"
+  (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli apply-profile "$PROFILE" --env-file .env)
+  ollama_env="$INSTALL_DIR/deploy/profiles/$PROFILE/ollama.env"
+  if [[ -f "$ollama_env" ]]; then
+    if [[ -f /etc/systemd/system/ollama.service || -f /usr/lib/systemd/system/ollama.service \
+          || -f /lib/systemd/system/ollama.service ]]; then
+      mkdir -p "$OLLAMA_DROPIN_DIR"
+      {
+        echo "# Written by Open Source Access install.sh --profile ${PROFILE}"
+        echo "[Service]"
+        grep -E '^[A-Z_]+=' "$ollama_env" | sed 's/.*/Environment="&"/'
+      } > "$OLLAMA_DROPIN_DIR/50-open-source-access.conf"
+      systemctl daemon-reload
+      say "Restarting Ollama with the profile's settings"
+      systemctl restart ollama
+    else
+      say "Ollama isn't installed as a systemd service, so set these in its environment yourself:"
+      grep -E '^[A-Z_]+=' "$ollama_env" | sed 's/^/      /'
+    fi
+  fi
+fi
 
 # Code is root-owned and read-only to the service; only data/ and .env belong to it.
 chown -R root:root "$INSTALL_DIR"
@@ -131,3 +179,4 @@ fi
 echo "  Settings:  sudo nano ${INSTALL_DIR}/.env   then   sudo systemctl restart ${SERVICE}"
 echo "  Logs:      journalctl -u ${SERVICE} -f"
 echo "  Add user:  cd ${INSTALL_DIR} && sudo -u ${SERVICE_USER} .venv/bin/python -m app.cli create-user <name> [--admin]"
+echo "  Check:     cd ${INSTALL_DIR} && sudo -u ${SERVICE_USER} .venv/bin/python -m app.cli doctor"

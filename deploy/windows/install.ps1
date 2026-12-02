@@ -27,6 +27,12 @@
     normally only starts when someone signs in.) Uses your account, so it finds
     the models you've already downloaded.
 
+.PARAMETER HardwareProfile
+    Apply tuned settings for a machine from deploy\profiles\<name>, e.g.
+    ai-workstation-300. App settings are merged into .env (a backup is kept);
+    Ollama settings are saved as your user environment variables and Ollama is
+    restarted so it picks them up.
+
 .PARAMETER Uninstall
     Remove the scheduled task and firewall rule. Keeps your files and data.
 
@@ -41,6 +47,10 @@
     powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -AtStartup -WithOllama -OpenFirewall
 
 .EXAMPLE
+    # Corsair AI Workstation 300, shared with the office (administrator PowerShell)
+    powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -HardwareProfile ai-workstation-300 -AtStartup -WithOllama -OpenFirewall
+
+.EXAMPLE
     powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -Uninstall
 #>
 [CmdletBinding()]
@@ -48,6 +58,7 @@ param(
     [switch]$AtStartup,
     [switch]$OpenFirewall,
     [switch]$WithOllama,
+    [string]$HardwareProfile = "",
     [switch]$Uninstall,
     [string]$Python = ""
 )
@@ -158,6 +169,21 @@ if ($WithOllama) {
     $OllamaExe = Find-Ollama
     if (-not $OllamaExe) { Fail "Ollama not found. Install it from https://ollama.com/download, then re-run." }
 }
+$ProfileDir = $null
+$OllamaSettings = [ordered]@{}
+if ($HardwareProfile) {
+    $ProfileDir = Join-Path $AppDir "deploy\profiles\$HardwareProfile"
+    if (-not (Test-Path (Join-Path $ProfileDir "app.env"))) {
+        $names = (Get-ChildItem (Join-Path $AppDir "deploy\profiles") -Directory -ErrorAction SilentlyContinue).Name -join ", "
+        Fail "Unknown hardware profile '$HardwareProfile'. Available: $names"
+    }
+    $ollamaEnv = Join-Path $ProfileDir "ollama.env"
+    if (Test-Path $ollamaEnv) {
+        foreach ($line in Get-Content $ollamaEnv) {
+            if ($line -match '^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$') { $OllamaSettings[$Matches[1]] = $Matches[2] }
+        }
+    }
+}
 $py = Find-Python
 if (-not $py) {
     Fail "Python 3.10+ not found. Install it from https://www.python.org/downloads/ (tick 'Add python.exe to PATH'), then re-run."
@@ -184,6 +210,34 @@ if (-not (Test-Path $EnvFile)) {
     Copy-Item (Join-Path $AppDir ".env.example") $EnvFile
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $AppDir "data") | Out-Null
+
+if ($HardwareProfile) {
+    Say "Applying hardware profile '$HardwareProfile'"
+    Push-Location $AppDir
+    try { & $VenvPy -m app.cli apply-profile $HardwareProfile --env-file $EnvFile } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { Fail "Applying the profile failed." }
+
+    if ($OllamaSettings.Count) {
+        Say "Saving Ollama settings as user environment variables"
+        foreach ($k in $OllamaSettings.Keys) {
+            [Environment]::SetEnvironmentVariable($k, $OllamaSettings[$k], "User")
+            Set-Item -Path "Env:$k" -Value $OllamaSettings[$k]   # so an Ollama we start now gets them too
+            Write-Host "    $k=$($OllamaSettings[$k])"
+        }
+        if (-not $WithOllama) {
+            # The Ollama tray app reads these when it starts, so restart it if it's running.
+            $tray = Get-Process -Name "ollama app" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($tray -and $tray.Path) {
+                Say "Restarting Ollama so it uses the new settings"
+                Stop-Process -Name "ollama app", "ollama" -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 2
+                Start-Process -FilePath $tray.Path
+            } else {
+                Write-Host "    Start (or restart) Ollama for these settings to take effect."
+            }
+        }
+    }
+}
 
 $HostSetting = Get-EnvSetting "HOST" "127.0.0.1"
 $Port = Get-EnvSetting "PORT" "8000"
@@ -212,7 +266,15 @@ if ($AtStartup) {
 if ($WithOllama) {
     Remove-Task $OllamaTaskName
     Say "Registering scheduled task '$OllamaTaskName' (starts $when)"
-    $oAction = New-ScheduledTaskAction -Execute $OllamaExe -Argument "serve"
+    if ($OllamaSettings.Count) {
+        # Pass the profile's settings directly, so the boot-time server is tuned even
+        # before anyone signs in. cmd /s strips only the outer quotes.
+        $sets = ($OllamaSettings.Keys | ForEach-Object { "set `"$_=$($OllamaSettings[$_])`"" }) -join " & "
+        $oAction = New-ScheduledTaskAction -Execute "cmd.exe" `
+            -Argument "/d /s /c `"$sets & `"$OllamaExe`" serve`""
+    } else {
+        $oAction = New-ScheduledTaskAction -Execute $OllamaExe -Argument "serve"
+    }
     Register-ScheduledTask -TaskName $OllamaTaskName -Action $oAction -Trigger $trigger `
         -Principal $principal -Settings $settings `
         -Description "Ollama model server for Open Source Access" | Out-Null

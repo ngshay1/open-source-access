@@ -1,0 +1,31 @@
+# AMD GPU override, tuned for Ryzen AI Max (Strix Halo) machines such as the
+# Corsair AI Workstation 300. Linux only (Docker on Windows/macOS can't reach AMD GPUs).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.amd.yml up -d
+#   docker compose exec ollama ollama pull gpt-oss:120b
+#   docker compose exec ollama ollama pull nomic-embed-text
+#
+# Before this, raise how much memory the GPU may use (see docs/corsair-ai-workstation-300.md).
+# Values mirror deploy/profiles/ai-workstation-300.
+services:
+  ollama:
+    image: ollama/ollama:rocm
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    environment:
+      OLLAMA_CONTEXT_LENGTH: "32768"
+      OLLAMA_NUM_PARALLEL: "4"
+      OLLAMA_KEEP_ALIVE: 24h
+      OLLAMA_MAX_LOADED_MODELS: "2"
+
+  app:
+    environment:
+      DEFAULT_MODEL: gpt-oss:120b
+      EMBED_MODEL: nomic-embed-text
+      MAX_CONCURRENT_GENERATIONS: "4"
+      QUEUE_TIMEOUT_SECONDS: "300"
+      RAG_TOP_K: "8"
+      CHUNK_SIZE: "1200"
+      CHUNK_OVERLAP: "200"
+      MAX_UPLOAD_MB: "100"
