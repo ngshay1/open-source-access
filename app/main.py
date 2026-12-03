@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 import time
@@ -16,13 +17,13 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, doctor, tls, wizard
+from . import auth, doctor, tls, usage, wizard
 from .config import Settings, load_settings
 from .db import LOCAL_USER_ID, Database
 from .documents import SUPPORTED_EXTENSIONS
 from .llm import LLMError
 from .pool import ModelPool
-from .context import fit
+from .context import estimate_tokens, fit
 from .rag import DocumentIndex, build_context_prompt
 from .ratelimit import LoginLimiter
 
@@ -105,6 +106,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         index.resume_pending()
+        db.prune_usage(time.time() - settings.usage_days * 86400)
         llm.start()  # background health checks of the model servers
         yield
         await llm.close()
@@ -277,6 +279,18 @@ def create_app(
         found = backup.list_backups(settings.backup_dir)
         return {"dir": str(settings.backup_dir), "count": len(found),
                 "last": found[0].created if found else None, "keep": settings.backup_keep}
+
+    @app.get("/api/admin/usage")
+    async def usage_summary(days: int = 30, _: dict = Depends(admin_user)):
+        days = min(max(days, 1), settings.usage_days)
+        rows = db.usage_since(time.time() - (days + 1) * 86400)
+        return usage.summarize(rows, days) | {"tracking": settings.usage_tracking}
+
+    @app.get("/api/admin/usage.csv")
+    async def usage_csv(days: int = 30, _: dict = Depends(admin_user)):
+        rows = db.usage_since(time.time() - min(max(days, 1), settings.usage_days) * 86400)
+        return Response(usage.to_csv(rows), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="usage-{days}d.csv"'})
 
     @app.get("/api/admin/system")
     async def system_info(_: dict = Depends(admin_user)):
@@ -543,6 +557,29 @@ def create_app(
         )
 
     # ---------- chat (streams Server-Sent Events) ----------
+    def record_usage(user, model, status, used_documents, messages, parts, thinking, timings,
+                     started, first_output) -> None:
+        """One usage row per answer (no content). Token counts are exact when the server
+        reports them, otherwise estimated from the text."""
+        reported = timings.get("usage") or {}
+        exact = isinstance(reported.get("completion_tokens"), int)
+        prompt = reported["prompt_tokens"] if exact and isinstance(reported.get("prompt_tokens"), int) \
+            else sum(estimate_tokens(m["content"]) for m in messages)
+        def est(texts: list[str]) -> int:
+            return estimate_tokens("".join(texts)) if texts else 0
+
+        completion = reported["completion_tokens"] if exact else est(parts) + est(thinking)
+        ms = lambda t: int((t - started) * 1000)  # noqa: E731
+        try:
+            db.add_usage(created_at=time.time(), user_id=user["id"], username=user["username"],
+                         model=model, status=status, used_documents=int(bool(used_documents)),
+                         prompt_tokens=prompt, completion_tokens=max(0, completion),
+                         tokens_exact=int(exact), queue_wait_ms=int(timings.get("queued_s", 0) * 1000),
+                         first_token_ms=ms(first_output) if first_output else None,
+                         duration_ms=ms(time.perf_counter()))
+        except Exception:  # statistics must never break chatting
+            logging.getLogger(__name__).exception("Couldn't record usage")
+
     @app.post("/api/chat")
     async def chat(body: ChatBody, user: dict = Depends(current_user)):
         if body.conversation_id:
@@ -607,21 +644,34 @@ def create_app(
             if body.use_documents:
                 yield sse({"type": "sources", "sources": public_sources})
             parts: list[str] = []
+            thinking: list[str] = []
+            timings: dict = {}
+            started = time.perf_counter()
+            first_output = None
+            status = "stopped"  # until it finishes or fails (a closed connection = Stop)
             try:
-                async for kind, text in llm.stream_chat(model, messages, **options):
+                async for kind, text in llm.stream_chat(model, messages, timings=timings, **options):
+                    if first_output is None:
+                        first_output = time.perf_counter()
                     if kind == "reasoning":
                         # Shown live, but not saved or sent back to the model later.
+                        thinking.append(text)
                         yield sse({"type": "reasoning", "text": text})
                         continue
                     parts.append(text)
                     yield sse({"type": "token", "text": text})
+                status = "ok"
                 yield sse({"type": "done"})
             except LLMError as exc:
+                status = "error"
                 yield sse({"type": "error", "message": str(exc)})
             finally:
                 # Save whatever was generated, even if the user stopped early.
                 if parts:
                     db.add_message(cid, "assistant", "".join(parts), public_sources or None)
+                if settings.usage_tracking:
+                    record_usage(user, model, status, body.use_documents, messages, parts, thinking,
+                                 timings, started, first_output)
 
         return StreamingResponse(
             events(),

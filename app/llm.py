@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 
 import httpx
@@ -145,15 +146,20 @@ class LLMClient:
         return [d["embedding"] for d in data]
 
     async def stream_chat(
-        self, model: str, messages: list[dict], **options
+        self, model: str, messages: list[dict], timings: dict | None = None, **options
     ) -> AsyncIterator[tuple[str, str]]:
         """Yield ("content" | "reasoning", text) chunks as the model generates.
 
         "reasoning" is the thinking that reasoning models (gpt-oss, Qwen3,
         DeepSeek-R1...) do before answering. Servers send it as
         `delta.reasoning_content` (llama.cpp, LM Studio, Lemonade, vLLM),
-        `delta.reasoning` (Ollama) or inline <think> tags."""
+        `delta.reasoning` (Ollama) or inline <think> tags.
+
+        If `timings` is given it is filled in for usage statistics:
+        queued_s (time waiting for a free slot), and usage (token counts, when
+        the server reports them)."""
         splitter = ThinkSplitter()
+        started = time.perf_counter()
         self.waiting += 1
         try:
             await asyncio.wait_for(self._slots.acquire(), self._queue_timeout)
@@ -161,6 +167,8 @@ class LLMClient:
             raise QueueFullError("Server busy, please try again shortly.") from exc
         finally:
             self.waiting -= 1
+        if timings is not None:
+            timings["queued_s"] = time.perf_counter() - started
         self.active += 1
         try:
             payload = {"model": model, "messages": messages, "stream": True, **options}
@@ -178,6 +186,8 @@ class LLMClient:
                         chunk = json.loads(data)
                     except json.JSONDecodeError:
                         continue
+                    if timings is not None and isinstance(chunk.get("usage"), dict):
+                        timings["usage"] = chunk["usage"]  # some servers report exact counts
                     choices = chunk.get("choices") or []
                     if not choices:
                         continue
