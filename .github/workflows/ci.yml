@@ -66,7 +66,9 @@ jobs:
         shell: powershell
         run: |
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          $issues = Invoke-ScriptAnalyzer -Path deploy\windows\install.ps1, tests\ci\windows_installer.ps1 -Severity Error, ParseError
+          $issues = foreach ($f in @("deploy\windows\install.ps1", "tests\ci\windows_installer.ps1")) {
+            Invoke-ScriptAnalyzer -Path $f -Severity Error, ParseError
+          }
           $issues | Format-Table -AutoSize | Out-String | Write-Host
           if ($issues) { exit 1 }
       - name: Install, backup, restore, re-run, uninstall

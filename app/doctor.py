@@ -224,7 +224,9 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
     if db_file.is_file():
         import sqlite3
 
-        with sqlite3.connect(db_file) as c:
+        from contextlib import closing
+
+        with closing(sqlite3.connect(db_file)) as c:
             try:
                 failed, old_model = c.execute(
                     "SELECT SUM(status = 'error'), SUM(status = 'ready' AND IFNULL(embed_model, '') != ?) "

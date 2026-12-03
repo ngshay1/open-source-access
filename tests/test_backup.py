@@ -16,6 +16,11 @@ from app.config import Settings
 from app.main import create_app
 
 
+def owner_only(path):
+    """Unix permission bits; Windows has a different permission model."""
+    return os.name == "nt" or stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 def settings(tmp_path, **kw):
     base = dict(llm_base_url="http://fake/v1", llm_api_key="", default_model="m", host="127.0.0.1",
                 port=1, data_dir=tmp_path / "data", auth_mode="local", session_hours=1,
@@ -54,7 +59,7 @@ def test_backup_contents(populated, tmp_path):
     s, env, doc = populated
     path = backup.create_backup(s.data_dir, s.backup_dir, env)
     assert path.parent == s.data_dir / "backups" and path.name.startswith("osa-backup-")
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600        # holds the CA key and API keys
+    assert owner_only(path)                                   # holds the CA key and API keys
     names = set(zipfile.ZipFile(path).namelist())
     assert {"app.db", ".env", "manifest.json", "tls/ca.key", "tls/ca.crt", f"uploads/{doc}.txt"} <= names
     assert "server.log" not in names and not any(n.startswith("backups/") for n in names)
@@ -79,7 +84,7 @@ def test_restore_round_trip(populated, tmp_path):
     app = create_app(s)
     alice = app.state.db.get_user_by_name("alice")
     app.state.db.delete_user(alice["id"])
-    del app
+    app.state.db.close()  # release the file, as a stopped app would (required on Windows)
     for f in (s.data_dir / "uploads").iterdir():
         f.unlink()
     tls.create_ca(tls.files_for(s.data_dir), ["local"])
@@ -91,7 +96,7 @@ def test_restore_round_trip(populated, tmp_path):
     assert c.post("/api/auth/login", json={"username": "alice", "password": "alicepass1"}).status_code == 200
     assert (s.data_dir / "uploads" / f"{doc}.txt").read_bytes() == b"The Q3 budget is 48000."
     assert (s.data_dir / "tls" / "ca.crt").read_bytes() == ca_before   # staff devices stay trusted
-    assert stat.S_IMODE((s.data_dir / "tls" / "ca.key").stat().st_mode) == 0o600
+    assert owner_only(s.data_dir / "tls" / "ca.key")
     assert env.read_text() == "LLM_API_KEY=changed\n"                  # .env only with with_env
     assert any("before-restore" in b.path.name for b in backup.list_backups(s.backup_dir))
 

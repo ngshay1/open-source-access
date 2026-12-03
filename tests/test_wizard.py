@@ -90,7 +90,7 @@ def test_scripted_setup_and_switch_back_to_default(env):
     assert v["LLM_API_KEY"] == "secret" and v["SYSTEM_PROMPT"] == "Be brief."
     assert wizard.ollama_settings(env) == {}  # default: installers remove Ollama tuning
     backups = list(env.parent.glob(".env.bak-*"))
-    assert backups and all(oct(b.stat().st_mode)[-3:] == "600" for b in backups)
+    assert backups and (os.name == "nt" or all(oct(b.stat().st_mode)[-3:] == "600" for b in backups))
 
 
 def test_runtime_choices(env):
@@ -229,9 +229,11 @@ def test_interactive_rerun_can_keep_or_change(env):
     # change: defaults now start from the current choices, so only the profile changes
     data = env.parent / "data"
     data.mkdir()
-    with sqlite3.connect(data / "app.db") as c:
-        c.execute("CREATE TABLE users (id TEXT)")
-        c.execute("INSERT INTO users VALUES ('u1')")
+    c = sqlite3.connect(data / "app.db")
+    c.execute("CREATE TABLE users (id TEXT)")
+    c.execute("INSERT INTO users VALUES ('u1')")
+    c.commit()
+    c.close()
     fake_input, _ = scripted(["y", "1", "", "1", "", "y"])  # default profile, keep runtime, this PC
     out = []
     wizard.run_setup(env, Choices(), interactive_mode=True, input_fn=fake_input, out=out.append, hw=WS300,
