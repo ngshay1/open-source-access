@@ -2,6 +2,7 @@
 
 import datetime as dt
 import ipaddress
+import os
 import stat
 
 import httpx
@@ -46,8 +47,9 @@ def test_certificates_cover_this_machine(tmp_path):
         assert accepts(files, name), name
     assert not accepts(files, "192.0.2.2")       # public/test address: left out
     assert not accepts(files, "other.lan")        # not on the certificate
-    for key in (files.key, files.ca_key):
-        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    if os.name != "nt":  # Unix permission bits
+        for key in (files.key, files.ca_key):
+            assert stat.S_IMODE(key.stat().st_mode) == 0o600
 
 
 def test_ca_cannot_sign_for_real_websites(tmp_path):

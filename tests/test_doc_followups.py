@@ -151,19 +151,26 @@ def test_reindex_permissions(tmp_path):
         boss.post("/api/auth/setup", json={"username": "boss", "password": "bosspass1"})
         boss.post("/api/admin/users", json={"username": "alice", "password": "alicepass1"})
         shared = wait_ready(boss, upload(boss, "handbook.txt", b"Shared handbook text.", shared="true"))
+        # Alice's requests share the app's event loop (the portal of `boss`), so background
+        # indexing started by her uploads runs to completion. She signs in with a token.
         alice = TestClient(boss.app)
-        alice.post("/api/auth/login", json={"username": "alice", "password": "alicepass1"})
-        mine = wait_ready(alice, upload(alice, "mine.txt", b"Alice's own notes."))
+        alice.portal = boss.portal
+        token = alice.post("/api/auth/login", json={"username": "alice", "password": "alicepass1"}).json()["token"]
+        alice.cookies.clear()
+        alice.headers["Authorization"] = f"Bearer {token}"
 
+        mine_id = alice.post("/api/documents", files={"file": ("mine.txt", b"Alice's own notes.")}).json()["id"]
+        wait_ready(alice, mine_id)
         assert alice.post(f"/api/documents/{shared['id']}/reindex").status_code == 403
-        assert alice.post(f"/api/documents/{mine['id']}/reindex").status_code == 202
-        wait_ready(alice, mine["id"])
+        assert alice.post(f"/api/documents/{mine_id}/reindex").status_code == 202
+        wait_ready(alice, mine_id)
         # "re-index all" covers your own documents; admins cover everyone's
         assert alice.post("/api/documents/reindex", json={"only_outdated": False}).json() == {"count": 1}
-        wait_ready(alice, mine["id"])
+        wait_ready(alice, mine_id)
         assert boss.post("/api/documents/reindex", json={"only_outdated": False}).json() == {"count": 2}
         wait_ready(boss, shared["id"])
-        assert boss.post(f"/api/documents/{mine['id']}/reindex").status_code == 404  # private to alice
+        wait_ready(alice, mine_id)
+        assert boss.post(f"/api/documents/{mine_id}/reindex").status_code == 404  # private to alice
 
 
 # ---------------------------------------------------------------- choosing documents

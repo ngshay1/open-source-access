@@ -182,7 +182,9 @@ def wait_ready(settings, timeout: float) -> bool:
     while time.monotonic() < deadline:
         try:
             ctx = ssl_context(settings) if settings.https else None
-            with urllib.request.urlopen(app_url(settings, "/api/health"), timeout=2, context=ctx):
+            # /api/config, not /api/health: it doesn't wait on the model server (on Windows a
+            # refused local connection takes ~2 s, which would look like the app not starting).
+            with urllib.request.urlopen(app_url(settings, "/api/config"), timeout=5, context=ctx):
                 return True
         except OSError:
             time.sleep(1)
@@ -221,8 +223,8 @@ def app_is_running(settings) -> bool:
             import ssl
 
             ctx = ssl._create_unverified_context()  # only asking "is it up?" on this PC
-        with urllib.request.urlopen(app_url(settings, "/api/health"), timeout=2, context=ctx) as r:
-            return b"queued_requests" in r.read()
+        with urllib.request.urlopen(app_url(settings, "/api/config"), timeout=5, context=ctx) as r:
+            return b"auth_mode" in r.read()
     except OSError:
         return False
 
