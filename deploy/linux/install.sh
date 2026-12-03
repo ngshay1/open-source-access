@@ -354,5 +354,8 @@ if [[ "$backup_schedule" == daily ]]; then
 else
   echo "  Backups:   off (turn on: sudo $0 --backups on)"
 fi
+if ! command -v tesseract >/dev/null; then
+  echo "  OCR:       to read scanned PDFs and images, install Tesseract: sudo apt install tesseract-ocr"
+fi
 echo "  Update:    sudo $0 --update"
 echo "  Change setup (profile, runtime, access):  sudo $0   (asks again)"

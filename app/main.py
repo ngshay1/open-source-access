@@ -60,13 +60,18 @@ class ChatBody(BaseModel):
     document_ids: list[str] | None = None
 
 
+class ReindexBody(BaseModel):
+    only_outdated: bool = True
+
+
 class CheckBody(BaseModel):
     speed_test: bool = False  # also time a short generation (briefly uses the model)
 
 
 INLINE_TYPES = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8",
                 ".md": "text/plain; charset=utf-8", ".markdown": "text/plain; charset=utf-8",
-                ".csv": "text/plain; charset=utf-8"}
+                ".csv": "text/plain; charset=utf-8",
+                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
 
 def create_app(
@@ -245,6 +250,16 @@ def create_app(
             "HARDWARE_PROFILE": settings.hardware_profile,
         }
 
+    def document_status() -> dict:
+        from . import ocr
+
+        docs = db.all_documents()
+        cfg = ocr.config_from_settings(settings.ocr_mode, settings.ocr_languages,
+                                       settings.ocr_tesseract, settings.ocr_max_pages)
+        return {"total": len(docs), "outdated": sum(1 for d in docs if index.needs_reindex(d)),
+                "ocr": ocr.version(cfg) if cfg else None,
+                "ocr_languages": settings.ocr_languages if cfg else None}
+
     def backup_status() -> dict:
         from . import backup
 
@@ -290,6 +305,7 @@ def create_app(
                          "nvidia_vram_gb": round(hw.nvidia_vram / wizard.GB) if hw.nvidia_vram else None,
                          "amd_gpu_gb": round(sum(gpu) / wizard.GB) if gpu else None},
             "backups": backup_status(),
+            "documents": document_status(),
             "how_to_change": "Re-run the installer (it asks again), or run: python -m app.cli setup "
                              "- then restart the app.",
         }
@@ -372,6 +388,7 @@ def create_app(
         out["shared"] = bool(doc["shared"])
         out["mine"] = doc["user_id"] == user["id"]
         out["semantic"] = doc["embed_model"] is not None
+        out["outdated"] = index.needs_reindex(doc)
         return out
 
     @app.get("/api/documents")
@@ -405,6 +422,27 @@ def create_app(
         index.file_path(doc).write_bytes(data)
         index.schedule(doc_id)
         return public_doc(doc, user)
+
+    @app.post("/api/documents/{doc_id}/reindex", status_code=202)
+    async def reindex_document(doc_id: str, user: dict = Depends(current_user)):
+        """Read the stored file again, e.g. after installing an embedding model or OCR."""
+        doc = visible_document(doc_id, user)
+        if doc["user_id"] != user["id"] and not user["is_admin"]:
+            raise HTTPException(403, "Only the owner or an admin can re-index this document")
+        if doc["status"] == "processing":
+            raise HTTPException(409, "Already being indexed")
+        index.reindex(doc_id)
+        return public_doc(db.get_document(doc_id), user)
+
+    @app.post("/api/documents/reindex", status_code=202)
+    async def reindex_documents(body: ReindexBody, user: dict = Depends(current_user)):
+        """Re-index your documents (admins: everyone's). By default only those that would improve."""
+        docs = db.all_documents() if user["is_admin"] else db.owned_documents(user["id"])
+        todo = [d for d in docs if d["status"] != "processing"
+                and (not body.only_outdated or index.needs_reindex(d))]
+        for d in todo:
+            index.reindex(d["id"])
+        return {"count": len(todo)}
 
     @app.delete("/api/documents/{doc_id}")
     async def delete_document(doc_id: str, user: dict = Depends(current_user)):

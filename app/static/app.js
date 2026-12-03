@@ -256,6 +256,7 @@ async function send(text) {
         conversation_id: state.conversationId,
         model: $("model-select").value || null,
         use_documents: $("use-docs").checked,
+        document_ids: $("use-docs").checked ? chosenDocumentIds() : null,
       }),
     });
     if (!res.ok) {
@@ -485,6 +486,19 @@ async function loadSystem() {
   } else {
     row("Backups", "None yet", `Run "python -m app.cli backup", or re-run the installer to schedule daily backups. Folder: ${b.dir}`);
   }
+  const docs = info.documents;
+  const docDd = row("Documents", `${docs.total} indexed${docs.outdated ? ` · ${docs.outdated} would improve with re-indexing` : ""}`,
+    docs.ocr ? `OCR: ${docs.ocr} (${docs.ocr_languages})` : "OCR: not installed, so scanned PDFs and images can't be read. Install Tesseract (see README).");
+  if (docs.outdated) {
+    const btn = el("button", "link", `Re-index ${docs.outdated} document${docs.outdated === 1 ? "" : "s"}`);
+    btn.onclick = async () => {
+      btn.disabled = true;
+      await api("/api/documents/reindex", { method: "POST", body: JSON.stringify({ only_outdated: true }) });
+      loadSystem();
+      loadDocuments();
+    };
+    docDd.appendChild(btn);
+  }
   if (info.https.enabled) {
     const dd = row("HTTPS", `On · certificate valid until ${info.https.expires || "?"}`,
       `Covers: ${(info.https.names || []).join(", ")}\nCA fingerprint (SHA-256): ${info.https.ca_fingerprint || "?"}`);
@@ -561,48 +575,121 @@ async function loadDocuments() {
   }
 }
 
+// Which documents to search: remembered per browser as the set of *excluded* ids,
+// so new uploads are searched by default.
+function excludedDocs() {
+  try { return new Set(JSON.parse(store.get("excludedDocs") || "[]")); } catch { return new Set(); }
+}
+function saveExcluded(set) {
+  store.set("excludedDocs", JSON.stringify([...set]));
+}
+function searchableDocs() {
+  const excluded = excludedDocs();
+  const ready = state.docs.filter((d) => d.status === "ready");
+  return { ready, chosen: ready.filter((d) => !excluded.has(d.id)) };
+}
+// null = search everything; otherwise the chosen ids
+function chosenDocumentIds() {
+  const { ready, chosen } = searchableDocs();
+  return chosen.length === ready.length ? null : chosen.map((d) => d.id);
+}
+function updateScopeLabel() {
+  const { ready, chosen } = searchableDocs();
+  const btn = $("docs-scope");
+  btn.classList.toggle("hidden", ready.length === 0 || chosen.length === ready.length);
+  btn.textContent = chosen.length ? `(${chosen.length} of ${ready.length})` : "(none chosen)";
+}
+
+async function reindex(path, body) {
+  $("docs-error").textContent = "";
+  try {
+    await api(path, { method: "POST", body: JSON.stringify(body || {}) });
+  } catch (err) {
+    $("docs-error").textContent = err.message;
+  }
+  loadDocuments();
+}
+
 function renderDocuments() {
   const ul = $("doc-list");
   ul.innerHTML = "";
+  // drop remembered choices for documents that no longer exist
+  const excluded = excludedDocs();
+  const ids = new Set(state.docs.map((d) => d.id));
+  const kept = new Set([...excluded].filter((id) => ids.has(id)));
+  if (kept.size !== excluded.size) saveExcluded(kept);
+  updateScopeLabel();
+
+  const fixable = state.docs.filter((d) => d.outdated && (d.mine || state.user.is_admin));
+  const banner = $("docs-banner");
+  banner.classList.toggle("hidden", !fixable.length);
+  banner.replaceChildren();
+  if (fixable.length) {
+    const reasons = [...new Set(fixable.map((d) => d.outdated))].join("; ");
+    banner.append(`${fixable.length} document${fixable.length === 1 ? "" : "s"} would improve with re-indexing (${reasons}). `);
+    const btn = el("button", "link", "Re-index them");
+    btn.onclick = () => reindex("/api/documents/reindex", { only_outdated: true });
+    banner.appendChild(btn);
+  }
+
   if (!state.docs.length) {
     ul.innerHTML = '<li class="muted">No documents yet.</li>';
     return;
   }
   for (const d of state.docs) {
-    const li = document.createElement("li");
-    const main = document.createElement("div");
-    main.className = "doc-main";
-    const name = document.createElement("a");
-    name.className = "doc-name";
+    const li = el("li");
+    const pick = el("input");
+    pick.type = "checkbox";
+    pick.className = "doc-pick";
+    pick.title = "Search this document";
+    pick.disabled = d.status !== "ready";
+    pick.checked = d.status === "ready" && !kept.has(d.id);
+    pick.onchange = () => {
+      const set = excludedDocs();
+      if (pick.checked) set.delete(d.id); else set.add(d.id);
+      saveExcluded(set);
+      updateScopeLabel();
+    };
+    li.appendChild(pick);
+
+    const main = el("div", "doc-main");
+    const name = el("a", "doc-name", d.filename);
     name.href = `/api/documents/${d.id}/file`;
     name.target = "_blank";
     name.rel = "noopener";
-    name.textContent = d.filename;
-    const meta = document.createElement("div");
-    meta.className = "doc-meta";
+    const meta = el("div", "doc-meta");
     if (d.status === "processing") meta.textContent = "Indexing…";
     else if (d.status === "error") { meta.textContent = d.note || "Failed"; meta.classList.add("err"); }
     else meta.textContent = `${fmtSize(d.size)} · ${d.chunk_count} section${d.chunk_count === 1 ? "" : "s"}`;
-    if (d.shared) meta.insertAdjacentHTML("beforeend", ' <span class="badge">shared</span>');
-    if (d.status === "ready" && !d.semantic) {
-      const b = document.createElement("span");
-      b.className = "badge";
-      b.textContent = "keyword search only";
-      b.title = d.note || "No embedding model available";
-      meta.appendChild(b);
-    }
+    const badge = (text, title) => {
+      const b = el("span", "badge", text);
+      if (title) b.title = title;
+      meta.append(" ", b);
+    };
+    if (d.shared) badge("shared");
+    if (d.status === "ready" && !d.semantic) badge("keyword search only", d.note || "No embedding model available");
+    if (d.status === "ready" && /OCR/.test(d.note || "")) badge("OCR", d.note);
+    if (d.outdated && d.status !== "error") badge("re-index recommended", d.outdated);
     main.append(name, meta);
+    if (d.status === "ready" && d.note) main.appendChild(el("div", "doc-note", d.note));
     li.appendChild(main);
+
     if (d.mine || state.user.is_admin) {
-      const del = document.createElement("button");
-      del.className = "link";
-      del.textContent = "Delete";
+      const actions = el("span", "doc-actions");
+      if (d.status !== "processing") {
+        const re = el("button", "link", "Re-index");
+        re.title = "Read the file again (e.g. after installing OCR or a new embedding model)";
+        re.onclick = () => reindex(`/api/documents/${d.id}/reindex`);
+        actions.appendChild(re);
+      }
+      const del = el("button", "link", "Delete");
       del.onclick = async () => {
         if (!confirm(`Delete ${d.filename}?`)) return;
         try { await api(`/api/documents/${d.id}`, { method: "DELETE" }); } catch (err) { $("docs-error").textContent = err.message; }
         loadDocuments();
       };
-      li.appendChild(del);
+      actions.appendChild(del);
+      li.appendChild(actions);
     }
     ul.appendChild(li);
   }
@@ -643,6 +730,11 @@ $("docs-btn").addEventListener("click", () => {
   document.querySelector(".sidebar").classList.remove("open");
 });
 $("docs-close").addEventListener("click", () => $("docs-dialog").close());
+$("docs-scope").addEventListener("click", (e) => {
+  e.preventDefault(); // it sits inside the "Use documents" label
+  loadDocuments();
+  $("docs-dialog").showModal();
+});
 $("file-input").addEventListener("change", (e) => {
   uploadFiles([...e.target.files]);
   e.target.value = "";

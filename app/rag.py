@@ -19,7 +19,8 @@ import numpy as np
 
 from .config import Settings
 from .db import Database
-from .documents import ParseError, chunk_pages, extract_text
+from .documents import ParseError, chunk_pages, extract
+from .ocr import config_from_settings as ocr_config
 from .llm import LLMClient, LLMError
 
 log = logging.getLogger(__name__)
@@ -92,6 +93,25 @@ class DocumentIndex:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    def needs_reindex(self, doc: dict) -> str | None:
+        """Why re-indexing would improve this document, or None."""
+        s = self.settings
+        if doc["status"] == "error":
+            return "indexing failed"
+        if doc["status"] != "ready":
+            return None
+        if s.embed_model and doc["embed_model"] != s.embed_model:
+            return "indexed for keyword search only" if doc["embed_model"] is None \
+                else f"indexed with an older embedding model ({doc['embed_model']})"
+        if "couldn't be read" in (doc["note"] or "") and \
+                ocr_config(s.ocr_mode, s.ocr_languages, s.ocr_tesseract, s.ocr_max_pages):
+            return "has scanned pages that OCR can now read"
+        return None
+
+    def reindex(self, doc_id: str) -> None:
+        self.db.update_document(doc_id, status="processing", note=None)
+        self.schedule(doc_id)
+
     def resume_pending(self) -> None:
         """Re-queue documents left half-processed by a restart."""
         for doc in self.db.documents_with_status("processing"):
@@ -117,12 +137,20 @@ class DocumentIndex:
     async def _ingest(self, doc: dict) -> None:
         s = self.settings
         path = self.file_path(doc)
-        pages = await asyncio.to_thread(extract_text, path, doc["ext"])
-        chunks = chunk_pages(pages, s.chunk_size, s.chunk_overlap)
+        ocr = ocr_config(s.ocr_mode, s.ocr_languages, s.ocr_tesseract, s.ocr_max_pages)
+        got = await asyncio.to_thread(extract, path, doc["ext"], ocr)
+        chunks = chunk_pages(got.pages, s.chunk_size, s.chunk_overlap)
+        notes = []
+        if got.ocr_pages:
+            notes.append(f"Text read with OCR ({got.ocr_pages} page{'s' if got.ocr_pages != 1 else ''}).")
+        if got.unread_pages:
+            notes.append(f"{got.unread_pages} page{'s' if got.unread_pages != 1 else ''} looked scanned "
+                         "and couldn't be read" + (" (OCR page limit)." if ocr else
+                                                   ": install Tesseract for OCR, then re-index."))
         ids = self.db.replace_chunks(doc["id"], chunks)
         self._vectors.pop(doc["id"], None)
 
-        note, embed_model = None, None
+        embed_model = None
         if s.embed_model:
             try:
                 _, doc_prefix = _prefixes(s.embed_model)
@@ -134,11 +162,12 @@ class DocumentIndex:
                     )
                 embed_model = s.embed_model
             except LLMError as exc:
-                note = f"Keyword search only. {exc}"
+                notes.append(f"Keyword search only. {exc}")
         if self.db.get_document(doc["id"]) is None:
             return  # deleted while indexing
         self.db.update_document(
-            doc["id"], status="ready", note=note, chunk_count=len(chunks), embed_model=embed_model
+            doc["id"], status="ready", note=" ".join(notes) or None, chunk_count=len(chunks),
+            embed_model=embed_model,
         )
 
     # ------------------------------------------------------------ retrieval

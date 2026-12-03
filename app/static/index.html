@@ -57,6 +57,7 @@
         <label>Model <select id="model-select"></select></label>
         <label class="inline toggle" title="Answer using your uploaded documents, with citations">
           <input type="checkbox" id="use-docs"> Use documents
+          <button type="button" id="docs-scope" class="link scope hidden" title="Choose which documents to search"></button>
         </label>
       </header>
       <div id="messages" class="messages">
@@ -129,6 +130,8 @@
       <label id="share-box" class="inline hidden"><input id="share-input" type="checkbox"> Share with everyone</label>
     </form>
     <p id="docs-error" class="error"></p>
+    <div id="docs-banner" class="docs-banner hidden"></div>
+    <p class="muted small">Ticked documents are searched when <b>Use documents</b> is on.</p>
     <ul id="doc-list"></ul>
     <button id="docs-close" class="link">Close</button>
   </dialog>

@@ -533,5 +533,10 @@ if ($backupSchedule -eq "daily") {
 } else {
     Write-Host "  Backups:   off (turn on: run this installer with -Backups on)"
 }
+$tesseract = (Get-Command tesseract -ErrorAction SilentlyContinue) -or
+             (Test-Path "C:\Program Files\Tesseract-OCR\tesseract.exe")
+if (-not $tesseract) {
+    Write-Host "  OCR:       to read scanned PDFs and images, install Tesseract: https://github.com/UB-Mannheim/tesseract/wiki"
+}
 Write-Host "  Update:    run this installer with -Update"
 Write-Host "  Change setup (profile, runtime, who can connect): run this installer again"
