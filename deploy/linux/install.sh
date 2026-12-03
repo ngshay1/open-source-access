@@ -3,7 +3,12 @@
 #
 #   sudo deploy/linux/install.sh              # install or upgrade; asks which setup to use
 #   sudo deploy/linux/install.sh --profile ai-workstation-300 --access network   # no questions
+#   sudo deploy/linux/install.sh --update     # back up, git pull, reinstall (keeps your setup)
+#   sudo deploy/linux/install.sh --restore FILE.zip [--with-env]   # restore a backup
 #   sudo deploy/linux/install.sh --uninstall  # remove the service (keeps your data)
+#
+# Daily backups (systemd timer, ~2:30 at night) are on unless you pass --backups off;
+# the choice is remembered in .env (BACKUP_SCHEDULE). See `python -m app.cli backup --help`.
 #
 # Setup choices (asked in a terminal, or given as options; see `python -m app.cli setup --help`):
 #   --profile NAME     hardware profile: default, small, medium, large, ai-workstation-300
@@ -37,10 +42,22 @@ command -v systemctl >/dev/null || die "systemd is required (systemctl not found
 
 PROFILE=""
 UNINSTALL=false
+UPDATE=false
+AFTER_UPDATE=""     # internal: previous commit, set by --update when it re-runs the new installer
+KEEP_SETUP=false    # internal: don't ask setup questions
+RESTORE=""
+WITH_ENV=false
+BACKUPS=""
 SETUP_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --uninstall) UNINSTALL=true ;;
+    --update) UPDATE=true ;;
+    --after-update) AFTER_UPDATE="${2:?}"; KEEP_SETUP=true; shift ;;
+    --keep-setup) KEEP_SETUP=true ;;
+    --restore) [[ -n "${2:-}" ]] || die "--restore needs a backup file"; RESTORE="$2"; shift ;;
+    --with-env) WITH_ENV=true ;;
+    --backups) [[ "${2:-}" =~ ^(on|off)$ ]] || die "--backups must be on or off"; BACKUPS="$2"; shift ;;
     --profile|--runtime|--access|--https|--base-url|--chat-model|--embed-model)
       [[ -n "${2:-}" ]] || die "$1 needs a value"
       [[ "$1" == --profile ]] && PROFILE="$2"
@@ -53,19 +70,92 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
+BACKUP_UNIT="/etc/systemd/system/${SERVICE}-backup.service"
+BACKUP_TIMER="/etc/systemd/system/${SERVICE}-backup.timer"
+
+# Run git as the owner of the clone (root running git in someone else's clone is refused by git).
+CLONE_OWNER=$(stat -c %U "$SRC_DIR")
+run_git() {
+  if [[ "$CLONE_OWNER" == root ]]; then git -C "$SRC_DIR" "$@"; else runuser -u "$CLONE_OWNER" -- git -C "$SRC_DIR" "$@"; fi
+}
+env_value() { grep -E "^$1=" "$INSTALL_DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true; }
+installed() { [[ -x "$INSTALL_DIR/.venv/bin/python" && -f "$INSTALL_DIR/.env" ]]; }
+fix_permissions() {
+  # Code is root-owned and read-only to the service; only data/ and .env belong to it.
+  chown -R root:root "$INSTALL_DIR"
+  chmod -R go-w "$INSTALL_DIR"
+  chown -R "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR/data"
+  chmod 750 "$INSTALL_DIR/data"
+  chown "root:$SERVICE_USER" "$INSTALL_DIR/.env"
+  chmod 640 "$INSTALL_DIR/.env"   # may hold an API key: readable by the service, not by everyone
+  local bdir; bdir=$(env_value BACKUP_DIR)
+  if [[ -n "$bdir" && -d "$bdir" && "$bdir" != "$INSTALL_DIR/data"* ]]; then
+    chown "$SERVICE_USER:$SERVICE_USER" "$bdir" 2>/dev/null || true
+  fi
+}
+
 if $UNINSTALL; then
   say "Stopping and removing the ${SERVICE} service"
-  systemctl disable --now "$SERVICE" 2>/dev/null || true
-  rm -f "$UNIT_PATH"
+  systemctl disable --now "$SERVICE" "${SERVICE}-backup.timer" 2>/dev/null || true
+  rm -f "$UNIT_PATH" "$BACKUP_UNIT" "$BACKUP_TIMER"
   if [[ -f /etc/systemd/system/ollama.service.d/50-open-source-access.conf ]]; then
     rm -f /etc/systemd/system/ollama.service.d/50-open-source-access.conf
     say "Removed the Ollama settings added by --profile (restart Ollama to apply)"
   fi
   systemctl daemon-reload
-  say "Done. Your app files and data are still in ${INSTALL_DIR}."
+  say "Done. Your app files, data and backups are still in ${INSTALL_DIR}."
   say "To delete everything: sudo rm -rf ${INSTALL_DIR} && sudo userdel ${SERVICE_USER}"
   exit 0
 fi
+# ---- restore a backup -------------------------------------------------------
+if [[ -n "$RESTORE" ]]; then
+  installed || die "Open Source Access isn't installed in ${INSTALL_DIR}; install it first, then restore."
+  file=$(realpath "$RESTORE" 2>/dev/null) && [[ -f "$file" ]] || die "No such file: $RESTORE"
+  was_active=false; systemctl is-active --quiet "$SERVICE" && was_active=true
+  say "Stopping the app"
+  systemctl stop "$SERVICE"
+  restore_args=(--yes); $WITH_ENV && restore_args+=(--with-env)
+  if ! (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli restore "$file" "${restore_args[@]}"); then
+    $was_active && systemctl start "$SERVICE"
+    die "Restore failed (see above); nothing was changed."
+  fi
+  fix_permissions
+  systemctl start "$SERVICE"
+  (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli wait-ready --timeout 30) \
+    || die "Restored, but the app didn't start. See: journalctl -u ${SERVICE} -n 50"
+  say "Restored and running."
+  exit 0
+fi
+
+# ---- update: back up, pull, reinstall with the new installer ----------------
+if $UPDATE; then
+  command -v git >/dev/null || die "git is required for --update (sudo apt install git)."
+  run_git rev-parse --git-dir >/dev/null 2>&1 || die "${SRC_DIR} isn't a git clone, so --update can't pull."
+  run_git diff --quiet HEAD -- || die "There are local changes in ${SRC_DIR}. Commit or discard them, then retry."
+  upstream=$(run_git rev-parse --abbrev-ref '@{u}' 2>/dev/null) \
+    || die "This branch doesn't track a remote branch. Run 'git pull' yourself, then: sudo $0"
+  say "Checking ${upstream} for updates"
+  run_git fetch --quiet || die "Couldn't fetch updates (network or credentials?). Run 'git pull' yourself, then: sudo $0"
+  count=$(run_git rev-list --count 'HEAD..@{u}')
+  if [[ "$count" == 0 ]]; then
+    say "Already up to date."
+    exit 0
+  fi
+  say "${count} new change(s):"
+  run_git log --oneline --no-decorate 'HEAD..@{u}' | head -20 | sed 's/^/      /'
+  if installed; then
+    say "Backing up first"
+    (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli backup --label before-update) \
+      || die "Backup failed, so nothing was updated (see above)."
+  fi
+  old=$(run_git rev-parse HEAD)
+  run_git merge --ff-only --quiet '@{u}' \
+    || die "Couldn't fast-forward (your branch has diverged). Resolve it with git, then: sudo $0"
+  say "Installing the new version"
+  extra=(); [[ -n "$BACKUPS" ]] && extra+=(--backups "$BACKUPS")
+  exec "$SRC_DIR/deploy/linux/install.sh" --after-update "$old" "${extra[@]}"
+fi
+
 # Check option values before installing anything.
 for ((i = 0; i < ${#SETUP_ARGS[@]}; i++)); do
   opt="${SETUP_ARGS[i]}"; val=""
@@ -125,7 +215,7 @@ say "Installing Python dependencies (this can take a minute)"
 if [[ ${#SETUP_ARGS[@]} -gt 0 ]]; then
   (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli setup --non-interactive "${SETUP_ARGS[@]}" --env-file .env) \
     || die "Setup failed (see above)."
-elif [[ -t 0 && -t 1 ]]; then
+elif ! $KEEP_SETUP && [[ -t 0 && -t 1 ]]; then
   say "Setup"
   (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli setup --env-file .env) || die "Setup failed (see above)."
 fi
@@ -163,13 +253,18 @@ $(sed 's/.*/Environment="&"/' <<<"$ollama_values")"
   fi
 fi
 
-# Code is root-owned and read-only to the service; only data/ and .env belong to it.
-chown -R root:root "$INSTALL_DIR"
-chmod -R go-w "$INSTALL_DIR"
-chown -R "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR/data"
-chmod 750 "$INSTALL_DIR/data"
-chown "root:$SERVICE_USER" "$INSTALL_DIR/.env"
-chmod 640 "$INSTALL_DIR/.env"   # may hold an API key: readable by the service, not by everyone
+# Daily backups: on unless turned off (remembered in .env).
+if [[ -n "$BACKUPS" ]]; then
+  schedule=daily; [[ "$BACKUPS" == off ]] && schedule=off
+  (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli set-env "BACKUP_SCHEDULE=$schedule" --env-file .env)
+fi
+backup_schedule=$(env_value BACKUP_SCHEDULE); backup_schedule=${backup_schedule:-daily}
+backup_dir=$(env_value BACKUP_DIR)
+if [[ -n "$backup_dir" && ! -d "$backup_dir" ]]; then
+  mkdir -p "$backup_dir" || die "Can't create BACKUP_DIR $backup_dir"
+fi
+
+fix_permissions
 
 # ---- systemd unit -----------------------------------------------------------
 say "Installing systemd unit ${UNIT_PATH}"
@@ -181,8 +276,24 @@ if [[ "$INSTALL_DIR" == /home/* || "$INSTALL_DIR" == /root/* ]]; then
   # ProtectHome=true would hide the app's own files; read-only + ReadWritePaths still protects the rest.
   sed -i 's#^ProtectHome=true#ProtectHome=read-only#' "$UNIT_PATH"
 fi
+if [[ "$backup_schedule" == daily ]]; then
+  sed -e "s#/opt/open-source-access#${INSTALL_DIR}#g" \
+      -e "s#^User=osa#User=${SERVICE_USER}#" -e "s#^Group=osa#Group=${SERVICE_USER}#" \
+      "$SRC_DIR/deploy/linux/${SERVICE}-backup.service" > "$BACKUP_UNIT"
+  if [[ -n "$backup_dir" && "$backup_dir" != "$INSTALL_DIR/data"* ]]; then
+    sed -i "s#^ReadWritePaths=.*#& ${backup_dir}#" "$BACKUP_UNIT"
+    runuser -u "$SERVICE_USER" -- test -w "$backup_dir" \
+      || say "Warning: ${SERVICE_USER} can't write to BACKUP_DIR ${backup_dir}; backups will fail until it can."
+  fi
+  [[ "$INSTALL_DIR" == /home/* || "$INSTALL_DIR" == /root/* ]] && sed -i 's#^ProtectHome=true#ProtectHome=read-only#' "$BACKUP_UNIT"
+  cp "$SRC_DIR/deploy/linux/${SERVICE}-backup.timer" "$BACKUP_TIMER"
+else
+  systemctl disable --now "${SERVICE}-backup.timer" 2>/dev/null || true
+  rm -f "$BACKUP_UNIT" "$BACKUP_TIMER"
+fi
 systemctl daemon-reload
 systemctl enable "$SERVICE" >/dev/null
+[[ "$backup_schedule" == daily ]] && systemctl enable --now "${SERVICE}-backup.timer" >/dev/null
 if $was_running; then
   systemctl restart "$SERVICE"
 else
@@ -197,8 +308,25 @@ host=${host:-127.0.0.1}; port=${port:-8000}
 # Wait until the app actually answers (not just "process started"). wait-ready
 # reads .env, so it uses HTTPS and trusts this install's own certificate when on.
 say "Waiting for the app to respond"
-(cd "$INSTALL_DIR" && .venv/bin/python -m app.cli wait-ready --timeout 30) \
-  || die "The app didn't start. See: journalctl -u ${SERVICE} -n 50"
+if ! (cd "$INSTALL_DIR" && .venv/bin/python -m app.cli wait-ready --timeout 30); then
+  if [[ -n "$AFTER_UPDATE" ]]; then
+    say "The updated version didn't start."
+    rollback=n
+    if [[ -t 0 ]]; then
+      read -r -p "Roll back to the previous version (${AFTER_UPDATE:0:7})? [Y/n] " rollback
+      rollback=${rollback:-y}
+    fi
+    if [[ "${rollback,,}" == y* ]]; then
+      run_git reset --hard --quiet "$AFTER_UPDATE"
+      say "Rolled back the code; reinstalling the previous version"
+      exec "$SRC_DIR/deploy/linux/install.sh" --keep-setup
+    fi
+    echo "  To roll back later:  cd ${SRC_DIR} && git reset --hard ${AFTER_UPDATE:0:7} && sudo $0 --keep-setup"
+    bdir=$(env_value BACKUP_DIR)
+    echo "  A backup from just before the update is in: ${bdir:-${INSTALL_DIR}/data/backups}"
+  fi
+  die "The app didn't start. See: journalctl -u ${SERVICE} -n 50"
+fi
 say "Open Source Access is running and will start automatically on boot."
 echo
 https=$(grep -E '^HTTPS=' "$INSTALL_DIR/.env" | tail -1 | cut -d= -f2- || true)
@@ -220,4 +348,11 @@ echo "  Settings:  sudo nano ${INSTALL_DIR}/.env   then   sudo systemctl restart
 echo "  Logs:      journalctl -u ${SERVICE} -f"
 echo "  Add user:  cd ${INSTALL_DIR} && sudo -u ${SERVICE_USER} .venv/bin/python -m app.cli create-user <name> [--admin]"
 echo "  Check:     cd ${INSTALL_DIR} && sudo -u ${SERVICE_USER} .venv/bin/python -m app.cli doctor"
+if [[ "$backup_schedule" == daily ]]; then
+  echo "  Backups:   daily at ~2:30, keeping $(env_value BACKUP_KEEP | grep . || echo 7), in ${backup_dir:-${INSTALL_DIR}/data/backups}"
+  echo "             back up now: sudo systemctl start ${SERVICE}-backup   restore: sudo $0 --restore FILE.zip"
+else
+  echo "  Backups:   off (turn on: sudo $0 --backups on)"
+fi
+echo "  Update:    sudo $0 --update"
 echo "  Change setup (profile, runtime, access):  sudo $0   (asks again)"

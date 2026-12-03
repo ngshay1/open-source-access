@@ -46,6 +46,18 @@
     on or off: encrypt connections. Recommended with -Access network; each PC then
     installs the app's certificate once (the login page shows how).
 
+.PARAMETER Update
+    Back up, git pull the latest version, and reinstall it, keeping your setup
+    (start mode, Ollama task, firewall rule and .env). If the new version doesn't
+    start, offers to roll back.
+
+.PARAMETER Restore
+    Restore a backup zip (stops the app, restores, starts it again). Add -WithEnv
+    to also restore the settings file (.env).
+
+.PARAMETER Backups
+    on or off: daily backup at about 2:30 (default on; the choice is remembered).
+
 .PARAMETER Uninstall
     Remove the scheduled task and firewall rule. Keeps your files and data.
 
@@ -64,6 +76,12 @@
     powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -HardwareProfile ai-workstation-300 -AtStartup -WithOllama -OpenFirewall
 
 .EXAMPLE
+    powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -Update
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -Restore data\backups\osa-backup-20261201-023000.zip
+
+.EXAMPLE
     powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -Uninstall
 #>
 [CmdletBinding()]
@@ -76,12 +94,21 @@ param(
     [string]$BaseUrl = "",
     [ValidateSet("this-pc", "network")][string]$Access = "",
     [ValidateSet("on", "off")][string]$Https = "",
+    [switch]$Update,
+    [string]$Restore = "",
+    [switch]$WithEnv,
+    [ValidateSet("on", "off")][string]$Backups = "",
     [switch]$Uninstall,
-    [string]$Python = ""
+    [string]$Python = "",
+    # Internal: used when -Update re-runs the new version of this script.
+    [string]$AfterUpdate = "",
+    [switch]$KeepSetup
 )
 
 $ErrorActionPreference = "Stop"
 $TaskName = "Open Source Access"
+$BackupTaskName = "Open Source Access Backup"
+if ($AfterUpdate) { $KeepSetup = $true }
 $RuleName = "Open Source Access"
 $OllamaTaskName = "Ollama Server (Open Source Access)"
 $AppDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -155,6 +182,7 @@ function Find-Python {
 # ---------------------------------------------------------------- uninstall
 if ($Uninstall) {
     Stop-AppTask
+    Remove-Task $BackupTaskName
     if (Get-ScheduledTask -TaskName $OllamaTaskName -ErrorAction SilentlyContinue) {
         if (Test-Admin) { Remove-Task $OllamaTaskName }
         else { Write-Warning "Re-run as administrator to also remove the '$OllamaTaskName' task." }
@@ -167,8 +195,95 @@ if ($Uninstall) {
             Write-Warning "A firewall rule '$RuleName' exists. Re-run as administrator to remove it."
         }
     }
-    Say "Uninstalled. Your files and data are still in $AppDir"
+    Say "Uninstalled. Your files, data and backups are still in $AppDir"
     exit 0
+}
+
+function Invoke-App([string[]]$cliArgs) {
+    # Run "python -m app.cli <cliArgs>" from the app folder; returns its exit code.
+    # (Arguments go in an array so "--timeout"-style options reach Python unchanged.)
+    Push-Location $AppDir
+    try { & $VenvPy -m app.cli @cliArgs | Out-Host } finally { Pop-Location }
+    return $LASTEXITCODE
+}
+
+function Invoke-Git([string[]]$gitArgs) {
+    # Run git in the app folder. Windows PowerShell 5.1 can turn a native program's
+    # stderr into a fatal error under ErrorActionPreference=Stop, so relax it here.
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { $out = & git -C $AppDir @gitArgs 2>$null } finally { $ErrorActionPreference = $saved }
+    return , @($out)
+}
+
+function Get-CurrentModeArgs {
+    # Re-create the same start mode, Ollama task and firewall rule on reinstall.
+    $modeArgs = @()
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($task -and $task.Principal.LogonType -eq "S4U") { $modeArgs += "-AtStartup" }
+    if (Get-ScheduledTask -TaskName $OllamaTaskName -ErrorAction SilentlyContinue) { $modeArgs += "-WithOllama" }
+    if (Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue) { $modeArgs += "-OpenFirewall" }
+    return , $modeArgs
+}
+
+function Invoke-ThisScript($scriptArgs) {
+    # Run the (possibly just-updated) installer in a fresh PowerShell, then exit with its result.
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $AppDir "deploy\windows\install.ps1") @scriptArgs
+    exit $LASTEXITCODE
+}
+
+# ---------------------------------------------------------------- restore
+if ($Restore) {
+    if (-not ((Test-Path $VenvPy) -and (Test-Path $EnvFile))) { Fail "Install the app first, then restore." }
+    $file = (Resolve-Path $Restore -ErrorAction SilentlyContinue).Path
+    if (-not $file) { Fail "No such file: $Restore" }
+    $wasRunning = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State -eq "Running"
+    Say "Stopping the app"
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    $restoreArgs = @("restore", $file, "--yes")
+    if ($WithEnv) { $restoreArgs += "--with-env" }
+    if ((Invoke-App $restoreArgs) -ne 0) {
+        if ($wasRunning) { Start-ScheduledTask -TaskName $TaskName }
+        Fail "Restore failed (see above); nothing was changed."
+    }
+    Start-ScheduledTask -TaskName $TaskName
+    if ((Invoke-App @("wait-ready", "--timeout", "30")) -ne 0) { Fail "Restored, but the app didn't start. Check data\server.log" }
+    Say "Restored and running."
+    exit 0
+}
+
+# ---------------------------------------------------------------- update
+if ($Update) {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "git is required for -Update (https://git-scm.com/download/win)." }
+    Invoke-Git @("rev-parse", "--git-dir") | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "$AppDir isn't a git clone, so -Update can't pull." }
+    Invoke-Git @("diff", "--quiet", "HEAD", "--") | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "There are local changes in $AppDir. Commit or discard them, then retry." }
+    $upstream = (Invoke-Git @("rev-parse", "--abbrev-ref", "@{u}")) -join ""
+    if ($LASTEXITCODE -ne 0) { Fail "This branch doesn't track a remote branch. Run 'git pull' yourself, then re-run this installer." }
+    Say "Checking $upstream for updates"
+    Invoke-Git @("fetch", "--quiet") | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "Couldn't fetch updates (network or credentials?). Run 'git pull' yourself, then re-run this installer." }
+    $count = [int]((Invoke-Git @("rev-list", "--count", "HEAD..@{u}")) -join "")
+    if ($count -eq 0) { Say "Already up to date."; exit 0 }
+    Say "$count new change(s):"
+    Invoke-Git @("log", "--oneline", "--no-decorate", "-n", "20", "HEAD..@{u}") | ForEach-Object { Write-Host "      $_" }
+    $modeArgs = Get-CurrentModeArgs
+    if ($modeArgs.Count -and -not (Test-Admin)) {
+        Fail "This install starts at boot or opens the firewall, so updating needs an administrator PowerShell."
+    }
+    if ((Test-Path $VenvPy) -and (Test-Path $EnvFile)) {
+        Say "Backing up first"
+        if ((Invoke-App @("backup", "--label", "before-update")) -ne 0) { Fail "Backup failed, so nothing was updated (see above)." }
+    }
+    $old = ((Invoke-Git @("rev-parse", "HEAD")) -join "").Trim()
+    Invoke-Git @("merge", "--ff-only", "--quiet", "@{u}") | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "Couldn't fast-forward (your branch has diverged). Resolve it with git, then re-run this installer." }
+    Say "Installing the new version"
+    $next = @("-AfterUpdate", $old) + $modeArgs
+    if ($Backups) { $next += @("-Backups", $Backups) }
+    Invoke-ThisScript $next
 }
 
 # ---------------------------------------------------------------- checks
@@ -228,6 +343,7 @@ if ($BaseUrl) { $setupArgs += @("--base-url", $BaseUrl) }
 if ($Access) { $setupArgs += @("--access", $Access) }
 if ($Https) { $setupArgs += @("--https", $Https) }
 $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+if ($KeepSetup -and -not $setupArgs.Count) { $interactive = $false }
 if ($setupArgs.Count -or $interactive) {
     if ($setupArgs.Count) { $setupArgs = @("--non-interactive") + $setupArgs } else { Say "Setup" }
     Push-Location $AppDir
@@ -331,6 +447,24 @@ Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
     -Description "Local AI chat server ($AppDir). Logs: data\server.log" | Out-Null
 Start-ScheduledTask -TaskName $TaskName
 
+# ---------------------------------------------------------------- daily backup
+if ($Backups) {
+    $schedule = "daily"
+    if ($Backups -eq "off") { $schedule = "off" }
+    Invoke-App @("set-env", "BACKUP_SCHEDULE=$schedule", "--env-file", $EnvFile) | Out-Null
+}
+$backupSchedule = Get-EnvSetting "BACKUP_SCHEDULE" "daily"
+Remove-Task $BackupTaskName
+if ($backupSchedule -eq "daily") {
+    $bAction = New-ScheduledTaskAction -Execute $VenvPyw -Argument "-m app.cli backup" -WorkingDirectory $AppDir
+    $bTrigger = New-ScheduledTaskTrigger -Daily -At "02:30"
+    $bSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $BackupTaskName -Action $bAction -Trigger $bTrigger `
+        -Principal $principal -Settings $bSettings `
+        -Description "Daily backup of Open Source Access (users, chats, documents, certificates)" | Out-Null
+}
+
 # ---------------------------------------------------------------- firewall
 if ($OpenFirewall) {
     if (Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue) {
@@ -349,6 +483,22 @@ try { & $VenvPy -m app.cli wait-ready --timeout 30 } finally { Pop-Location }
 $ok = ($LASTEXITCODE -eq 0)
 $log = Get-EnvSetting "LOG_FILE" (Join-Path $AppDir "data\server.log")
 if (-not $ok) {
+    if ($AfterUpdate) {
+        Say "The updated version didn't start."
+        $short = $AfterUpdate.Substring(0, 7)
+        $answer = "n"
+        if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+            $answer = Read-Host "Roll back to the previous version ($short)? [Y/n]"
+            if (-not $answer) { $answer = "y" }
+        }
+        if ($answer -like "y*") {
+            Invoke-Git @("reset", "--hard", "--quiet", $AfterUpdate) | Out-Null
+            Say "Rolled back the code; reinstalling the previous version"
+            Invoke-ThisScript (@("-KeepSetup") + (Get-CurrentModeArgs))
+        }
+        Write-Host "  To roll back later:  git -C `"$AppDir`" reset --hard $short   then run this installer again"
+        Write-Host "  A backup from just before the update is in: $(Get-EnvSetting 'BACKUP_DIR' (Join-Path $AppDir 'data\backups'))"
+    }
     Fail "The app didn't start. Check the log: $log"
 }
 
@@ -377,4 +527,11 @@ Write-Host "  Logs:      $log"
 Write-Host "  Stop/start: Task Scheduler > '$TaskName', or: Stop-ScheduledTask '$TaskName' / Start-ScheduledTask '$TaskName'"
 Write-Host "  Add user:  .venv\Scripts\python -m app.cli create-user <name> [--admin]   (from $AppDir)"
 Write-Host "  Check:     .venv\Scripts\python -m app.cli doctor   (from $AppDir)"
+if ($backupSchedule -eq "daily") {
+    Write-Host "  Backups:   daily at 2:30, keeping $(Get-EnvSetting 'BACKUP_KEEP' '7'), in $(Get-EnvSetting 'BACKUP_DIR' (Join-Path $AppDir 'data\backups'))"
+    Write-Host "             back up now: .venv\Scripts\python -m app.cli backup   restore: this installer with -Restore FILE.zip"
+} else {
+    Write-Host "  Backups:   off (turn on: run this installer with -Backups on)"
+}
+Write-Host "  Update:    run this installer with -Update"
 Write-Host "  Change setup (profile, runtime, who can connect): run this installer again"

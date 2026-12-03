@@ -5,6 +5,9 @@
     python -m app.cli delete-user alice
     python -m app.cli reset-password alice   # e.g. when no admin can sign in
     python -m app.cli tls                    # HTTPS certificate status (--new-ca to replace the CA)
+    python -m app.cli backup                 # back up users, chats, documents, certificates, .env
+    python -m app.cli backups                # list backups
+    python -m app.cli restore FILE.zip       # restore one (stop the app first)
     python -m app.cli doctor        # check the model server, models and hardware
     python -m app.cli setup         # choose hardware profile, runtime and who can connect
     python -m app.cli setup --profile large --runtime ollama --access network   # no questions
@@ -15,6 +18,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+import time
 from pathlib import Path
 
 from . import auth
@@ -36,6 +40,18 @@ def main(argv: list[str] | None = None) -> int:
     tl = sub.add_parser("tls", help="Show or create the HTTPS certificates")
     tl.add_argument("--new-ca", action="store_true",
                     help="replace the certificate authority (every PC must install the new ca.crt)")
+    bk = sub.add_parser("backup", help="Back up users, chats, documents, certificates and .env")
+    bk.add_argument("--dest", help="folder for the backup (default: BACKUP_DIR)")
+    bk.add_argument("--keep", type=int, help="how many backups to keep (default: BACKUP_KEEP)")
+    bk.add_argument("--label", default="", help=argparse.SUPPRESS)
+    sub.add_parser("backups", help="List backups")
+    rs = sub.add_parser("restore", help="Restore a backup (the app must be stopped)")
+    rs.add_argument("file")
+    rs.add_argument("--with-env", action="store_true", help="also restore the settings file (.env)")
+    rs.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    se = sub.add_parser("set-env", help=argparse.SUPPRESS)  # used by the installers
+    se.add_argument("pairs", nargs="+", metavar="KEY=VALUE")
+    se.add_argument("--env-file", default=".env")
     wr = sub.add_parser("wait-ready", help="Wait until the running app responds (used by installers)")
     wr.add_argument("--timeout", type=float, default=30)
     sub.add_parser("doctor", help="Check settings, model server, models and hardware")
@@ -73,6 +89,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "apply-profile":
         return wizard.run_setup(Path(args.env_file), wizard.Choices(profile=args.name),
                                 interactive_mode=False)
+    if args.cmd == "set-env":
+        changes = dict(p.split("=", 1) for p in args.pairs if "=" in p)
+        wizard.merge_env(Path(args.env_file), changes, "installer")
+        return 0
     if args.cmd == "ollama-env":
         if args.all_keys:
             print("\n".join(wizard.all_ollama_keys(wizard.load_profiles())))
@@ -87,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     settings = load_settings()
     if args.cmd == "tls":
         return tls_command(settings, args.new_ca)
+    if args.cmd in ("backup", "backups", "restore"):
+        return backup_command(settings, args)
     if args.cmd == "wait-ready":
         return 0 if wait_ready(settings, args.timeout) else 1
     if args.cmd == "doctor":
@@ -187,6 +209,82 @@ def tls_command(settings, new_ca: bool) -> int:
         print("New certificate authority created: restart the app, and install the new ca.crt on every PC.")
     if not settings.https:
         print("Note: HTTPS is off. Set HTTPS=on in .env (or re-run setup) to use these.")
+    return 0
+
+
+def app_is_running(settings) -> bool:
+    import urllib.request
+
+    try:
+        ctx = None
+        if settings.https:
+            import ssl
+
+            ctx = ssl._create_unverified_context()  # only asking "is it up?" on this PC
+        with urllib.request.urlopen(app_url(settings, "/api/health"), timeout=2, context=ctx) as r:
+            return b"queued_requests" in r.read()
+    except OSError:
+        return False
+
+
+def backup_command(settings, args) -> int:
+    from . import backup
+
+    env_file = Path(".env")
+    if args.cmd == "backup":
+        dest = Path(args.dest) if args.dest else settings.backup_dir
+        try:
+            path = backup.create_backup(settings.data_dir, dest, env_file,
+                                        keep=args.keep or settings.backup_keep, label=args.label)
+        except Exception as exc:  # disk full, permissions, a damaged database...
+            print(f"Backup failed: {exc}", file=sys.stderr)
+            return 1
+        counts = backup.read_manifest(path).get("counts", {})
+        print(f"Backup written: {path} ({path.stat().st_size / 1e6:.1f} MB; "
+              f"{counts.get('users', 0)} users, {counts.get('conversations', 0)} chats, "
+              f"{counts.get('documents', 0)} documents)")
+        return 0
+
+    if args.cmd == "backups":
+        found = backup.list_backups(settings.backup_dir)
+        if not found:
+            print(f"No backups in {settings.backup_dir}")
+        for b in found:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(b.created))
+            print(f"{when}  {b.size / 1e6:8.1f} MB  {b.path}")
+        return 0
+
+    # restore
+    source = Path(args.file)
+    if not source.is_file():
+        print(f"No such file: {source}", file=sys.stderr)
+        return 1
+    if app_is_running(settings):
+        print("Stop the app before restoring (Linux: sudo systemctl stop open-source-access; "
+              "Windows: Stop-ScheduledTask 'Open Source Access'), or use the installer's "
+              "--restore / -Restore option, which does this for you.", file=sys.stderr)
+        return 1
+    try:
+        manifest = backup.verify(source)
+    except backup.BackupError as exc:
+        print(f"Can't restore: {exc}", file=sys.stderr)
+        return 1
+    c = manifest.get("counts", {})
+    print(f"Backup from {manifest['created']}: {c.get('users', 0)} users, {c.get('conversations', 0)} chats, "
+          f"{c.get('documents', 0)} documents.")
+    print("This replaces the current users, chats, documents and HTTPS certificates"
+          + (" and the settings file (.env)" if args.with_env else "") + ".")
+    print(f"A safety backup of the current state goes to {settings.backup_dir} first.")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("Add --yes to restore without a prompt.", file=sys.stderr)
+            return 1
+        if input("Restore? [y/N]: ").strip().lower() not in ("y", "yes"):
+            print("Nothing changed.")
+            return 0
+    backup.restore_backup(source, settings.data_dir, env_file, with_env=args.with_env,
+                          safety_dir=settings.backup_dir)
+    print("Restored. Start the app again (Linux: sudo systemctl start open-source-access).")
     return 0
 
 

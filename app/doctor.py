@@ -197,6 +197,23 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
     except OSError as exc:
         r.fail(f"Can't write to the data folder {s.data_dir}", str(exc))
 
+    # ---- backups
+    from . import backup
+
+    found = backup.list_backups(s.backup_dir)
+    if not found:
+        r.warn("No backups yet", f"Run: python -m app.cli backup (the installers schedule one daily). "
+                                 f"Folder: {s.backup_dir}")
+    else:
+        age_days = (time.time() - found[0].created) / 86400
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(found[0].created))
+        detail = f"{len(found)} kept in {s.backup_dir}"
+        if age_days > 2:
+            r.warn(f"Last backup is {age_days:.0f} days old ({when})",
+                   detail + "\nIs the daily backup still scheduled? Re-run the installer to set it up.")
+        else:
+            r.ok(f"Last backup {when}", detail)
+
     # ---- hardware
     cpu, ram = cpu_name(), total_ram()
     r.info("Hardware", f"{cpu}" + (f", {ram / GB:.0f} GB RAM" if ram else ""))

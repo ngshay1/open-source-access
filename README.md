@@ -216,6 +216,42 @@ powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -AtStartup -
 You need Python 3.10+ from [python.org](https://www.python.org/downloads/). Tick *Add python.exe to PATH*
 when installing it.
 
+### Backups and updates
+
+**Backups run every night** at about 2:30, or soon after the PC is next on. Each one is a single
+`.zip` in `data/backups/` holding users, chats, uploaded documents, the HTTPS certificates and `.env`.
+The newest 7 are kept. Backups contain your API keys and certificate key, so they're readable only by
+the account the app runs as.
+
+| | Linux | Windows |
+|---|---|---|
+| Back up now | `sudo systemctl start open-source-access-backup` | `.venv\Scripts\python -m app.cli backup` |
+| List backups | `sudo -u osa /opt/open-source-access/.venv/bin/python -m app.cli backups` (from `/opt/open-source-access`) | `.venv\Scripts\python -m app.cli backups` |
+| Restore | `sudo deploy/linux/install.sh --restore FILE.zip` | `install.ps1 -Restore FILE.zip` |
+| Turn daily backups off/on | `--backups off` / `--backups on` | `-Backups off` / `-Backups on` |
+
+- **Restore** checks every file in the backup against its checksum first, and refuses damaged or
+  altered backups. It also saves the current state as a safety backup before replacing anything. It
+  restores users, chats, documents and certificates. Add `--with-env` / `-WithEnv` to bring back the
+  settings file as well.
+- **Keep a copy off this computer.** Backups on the same disk don't survive a dead drive. Set
+  `BACKUP_DIR` in `.env` to a NAS share or USB disk and `BACKUP_KEEP` to how many to keep, then
+  re-run the installer. `doctor` and the System panel show when the last backup ran.
+
+**Updating to a new version** takes one command, run from your clone of this repository:
+
+```bash
+sudo deploy/linux/install.sh --update
+```
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -Update
+```
+
+It shows what's new, backs up, runs `git pull`, and reinstalls with your current setup, asking no
+questions. It stops without changing anything if your clone has local edits or the pull fails. If the
+new version doesn't start, it offers to roll back to the previous one. Running the app with Docker
+instead? Use `git pull` and then `docker compose up -d --build`.
+
 ### Choosing an OS
 
 | Situation | Recommendation |
