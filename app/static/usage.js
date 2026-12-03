@@ -62,8 +62,10 @@ const Usage = (() => {
   }
 
   function xLabels(root, items, xCenter, every) {
+    const last = items.length - 1;
     items.forEach((it, i) => {
-      if (i % every && i !== items.length - 1) return;
+      // every Nth label, plus the last one, without crowding the last one
+      if (i !== last && (i % every || last - i < every)) return;
       const t = svg("text", { x: xCenter(i), y: H - 6, class: "tick", "text-anchor": "middle" });
       t.textContent = it.short;
       root.appendChild(t);
