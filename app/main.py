@@ -56,8 +56,16 @@ class ChatBody(BaseModel):
     temperature: float | None = Field(default=None, ge=0, le=2)
     # Document Q&A: search the user's (and shared) documents for this question.
     use_documents: bool = False
+    # Start a new chat in this workspace (its documents and instructions apply).
+    workspace_id: str | None = None
     # Optionally restrict the search to these documents.
     document_ids: list[str] | None = None
+
+
+class WorkspaceBody(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    instructions: str | None = Field(default=None, max_length=8000)
+    member_ids: list[str] | None = None
 
 
 class ReindexBody(BaseModel):
@@ -350,6 +358,55 @@ def create_app(
         db.delete_user(user_id)
         return {"ok": True}
 
+    # ---------- workspaces ----------
+    def workspace_out(w: dict, with_members: bool) -> dict:
+        out = {"id": w["id"], "name": w["name"], "instructions": w["instructions"]}
+        if with_members:
+            names = {u["id"]: u["username"] for u in db.list_users()}
+            out["members"] = [{"id": m, "username": names.get(m, "?")} for m in w["member_ids"]]
+        return out
+
+    @app.get("/api/workspaces")
+    async def my_workspaces(user: dict = Depends(current_user)):
+        return [workspace_out(w, False) for w in db.list_workspaces(user["id"])]
+
+    @app.get("/api/admin/workspaces")
+    async def all_workspaces(_: dict = Depends(admin_user)):
+        return [workspace_out(w, True) for w in db.list_workspaces()]
+
+    @app.post("/api/admin/workspaces", status_code=201)
+    async def create_workspace(body: WorkspaceBody, _: dict = Depends(admin_user)):
+        if not body.name or not body.name.strip():
+            raise HTTPException(422, "A workspace needs a name")
+        if any(w["name"].lower() == body.name.strip().lower() for w in db.list_workspaces()):
+            raise HTTPException(409, "A workspace with that name exists")
+        wid = db.create_workspace(body.name.strip(), body.instructions or "")
+        if body.member_ids:
+            db.set_workspace_members(wid, body.member_ids)
+        return workspace_out(next(w for w in db.list_workspaces() if w["id"] == wid), True)
+
+    @app.patch("/api/admin/workspaces/{wid}")
+    async def update_workspace(wid: str, body: WorkspaceBody, _: dict = Depends(admin_user)):
+        if not db.get_workspace(wid):
+            raise HTTPException(404, "No such workspace")
+        if body.name is not None:
+            name = body.name.strip()
+            if any(w["name"].lower() == name.lower() and w["id"] != wid for w in db.list_workspaces()):
+                raise HTTPException(409, "A workspace with that name exists")
+            db.update_workspace(wid, name=name)
+        if body.instructions is not None:
+            db.update_workspace(wid, instructions=body.instructions)
+        if body.member_ids is not None:
+            db.set_workspace_members(wid, body.member_ids)
+        return workspace_out(next(w for w in db.list_workspaces() if w["id"] == wid), True)
+
+    @app.delete("/api/admin/workspaces/{wid}")
+    async def delete_workspace(wid: str, _: dict = Depends(admin_user)):
+        if not db.get_workspace(wid):
+            raise HTTPException(404, "No such workspace")
+        db.delete_workspace(wid)  # its documents become private to their owners
+        return {"ok": True}
+
     # ---------- models & conversations ----------
     @app.get("/api/models")
     async def models(_: dict = Depends(current_user)):
@@ -378,7 +435,7 @@ def create_app(
     # ---------- documents ----------
     def visible_document(doc_id: str, user: dict) -> dict:
         doc = db.get_document(doc_id)
-        if not doc or (doc["user_id"] != user["id"] and not doc["shared"]):
+        if not doc or not db.can_see_document(user["id"], doc_id):
             raise HTTPException(404, "Document not found")
         return doc
 
@@ -389,6 +446,8 @@ def create_app(
         out["mine"] = doc["user_id"] == user["id"]
         out["semantic"] = doc["embed_model"] is not None
         out["outdated"] = index.needs_reindex(doc)
+        ws = db.get_workspace(doc["workspace_id"]) if doc.get("workspace_id") else None
+        out["workspace"] = {"id": ws["id"], "name": ws["name"]} if ws else None
         return out
 
     @app.get("/api/documents")
@@ -399,6 +458,7 @@ def create_app(
     async def upload_document(
         file: UploadFile = File(...),
         shared: bool = Form(False),
+        share: str = Form(""),  # "private" | "everyone" | a workspace id ("shared" is the old form)
         user: dict = Depends(current_user),
     ):
         filename = Path(file.filename or "upload").name[:200] or "upload"
@@ -407,7 +467,15 @@ def create_app(
             raise HTTPException(
                 415, f"Unsupported file type. Allowed: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
             )
-        if shared and settings.auth_enabled and not user["is_admin"]:
+        everyone = shared or share == "everyone"
+        workspace_id = None
+        if share not in ("", "private", "everyone"):
+            if not db.get_workspace(share):
+                raise HTTPException(404, "No such workspace")
+            if not (user["is_admin"] or db.is_member(share, user["id"])):
+                raise HTTPException(403, "You can only share with workspaces you belong to")
+            workspace_id = share
+        if everyone and settings.auth_enabled and not user["is_admin"]:
             raise HTTPException(403, "Only admins can share documents with everyone")
         limit = settings.max_upload_mb * 1024 * 1024
         data = await file.read(limit + 1)
@@ -416,7 +484,7 @@ def create_app(
         if not data:
             raise HTTPException(422, "File is empty")
         doc_id = db.create_document(
-            user["id"], filename, ext, len(data), shared and settings.auth_enabled
+            user["id"], filename, ext, len(data), everyone and settings.auth_enabled, workspace_id
         )
         doc = db.get_document(doc_id)
         index.file_path(doc).write_bytes(data)
@@ -479,10 +547,20 @@ def create_app(
                 raise HTTPException(404, "Conversation not found")
             cid, model = conv["id"], body.model or conv["model"]
             history = [{"role": m["role"], "content": m["content"]} for m in conv["messages"]]
+            workspace_id = conv.get("workspace_id")
         else:
             model = body.model or settings.default_model
             title = body.message.strip().splitlines()[0][:60]
-            cid, history = db.create_conversation(user["id"], title, model), []
+            workspace_id = body.workspace_id
+            if workspace_id and not db.is_member(workspace_id, user["id"]):
+                raise HTTPException(403, "You're not a member of that workspace")
+            cid, history = db.create_conversation(user["id"], title, model, workspace_id), []
+        # A workspace adds its documents and instructions, while the person is still a member.
+        workspace = db.get_workspace(workspace_id) if workspace_id and db.is_member(workspace_id, user["id"]) \
+            else None
+        system_prompt = settings.system_prompt
+        if workspace and workspace["instructions"].strip():
+            system_prompt += f"\n\nInstructions for the {workspace['name']} workspace:\n{workspace['instructions'].strip()}"
 
         db.add_message(cid, "user", body.message)
 
@@ -492,7 +570,8 @@ def create_app(
             # find the right passages.
             prev = [m["content"] for m in history if m["role"] == "user"][-1:]
             sources = await index.search(
-                user["id"], "\n".join([*prev, body.message]), doc_ids=body.document_ids
+                user["id"], "\n".join([*prev, body.message]), doc_ids=body.document_ids,
+                workspace_id=workspace["id"] if workspace else None,
             )
 
         def sources_prompt(kept: list[dict]) -> str:
@@ -504,7 +583,7 @@ def create_app(
 
         # Fit everything into the model's context window (drops old turns first).
         fitted = fit(
-            system_prompt=settings.system_prompt, history=history, question=body.message,
+            system_prompt=system_prompt, history=history, question=body.message,
             sources=sources, build_sources_prompt=sources_prompt if body.use_documents else None,
             context_tokens=settings.context_tokens,
         )
