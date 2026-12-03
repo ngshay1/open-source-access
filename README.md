@@ -219,6 +219,27 @@ powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -AtStartup -
 You need Python 3.10+ from [python.org](https://www.python.org/downloads/). Tick *Add python.exe to PATH*
 when installing it.
 
+### Several machines
+
+To use more than one machine, e.g. the Workstation plus another PC running Ollama, list them all in `.env`:
+
+```
+LLM_BASE_URLS=http://ai-ws300:11434/v1,http://192.168.1.253:11434/v1
+```
+
+- Each machine handles up to `MAX_CONCURRENT_GENERATIONS` answers at once, so a second machine adds
+  capacity.
+- Every question goes to the least busy machine that has the requested model. The model picker shows
+  the models from all machines together.
+- The app checks every machine every 30 seconds. If one is down, requests move to the others
+  automatically, and it's used again once it's back. An answer that's already streaming can't move
+  machines, so that case shows an error.
+- The System panel lists each machine with its status, load and models. `doctor` checks them all and
+  warns when a model is missing on some of them.
+
+The other machines need their model server reachable from this one. For Ollama, set
+`OLLAMA_HOST=0.0.0.0` on them, and only do that on a trusted office network.
+
 ### Backups and updates
 
 **Backups run every night** at about 2:30, or soon after the PC is next on. Each one is a single

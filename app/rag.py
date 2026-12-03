@@ -21,7 +21,7 @@ from .config import Settings
 from .db import Database
 from .documents import ParseError, chunk_pages, extract
 from .ocr import config_from_settings as ocr_config
-from .llm import LLMClient, LLMError
+from .llm import LLMError
 
 log = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ def build_context_prompt(sources: list[dict]) -> str:
 
 
 class DocumentIndex:
-    def __init__(self, db: Database, llm: LLMClient, settings: Settings):
+    def __init__(self, db: Database, llm, settings: Settings):  # llm: ModelPool or LLMClient
         self.db, self.llm, self.settings = db, llm, settings
         settings.upload_dir.mkdir(parents=True, exist_ok=True)
         # doc_id -> (chunk ids, normalized embedding matrix); avoids re-reading
