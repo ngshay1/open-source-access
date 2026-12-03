@@ -16,7 +16,8 @@
 
 .PARAMETER AtStartup
     Start at boot instead of at sign-in. Runs as your account (without storing
-    your password) and needs admin rights to set up.
+    your password) and needs admin rights to set up. Re-running the installer
+    keeps this (to go back to start-at-sign-in, run -Uninstall first).
 
 .PARAMETER OpenFirewall
     Allow other PCs on private/domain networks to connect (needs admin). Only
@@ -284,6 +285,16 @@ if ($Update) {
     $next = @("-AfterUpdate", $old) + $modeArgs
     if ($Backups) { $next += @("-Backups", $Backups) }
     Invoke-ThisScript $next
+}
+
+# A plain re-run (e.g. after editing .env) keeps how the app is set up to start,
+# instead of quietly switching a start-at-boot install to start-at-sign-in.
+if (-not ($AtStartup -or $WithOllama -or $OpenFirewall)) {
+    $current = Get-CurrentModeArgs
+    if ($current -contains "-AtStartup") { $AtStartup = $true }
+    if ($current -contains "-WithOllama") { $WithOllama = $true }
+    if ($current -contains "-OpenFirewall") { $OpenFirewall = $true }
+    if ($current.Count) { Say "Keeping the current setup: $($current -join ' ')" }
 }
 
 # ---------------------------------------------------------------- checks
