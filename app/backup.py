@@ -24,6 +24,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 import time
 import zipfile
 from dataclasses import dataclass
@@ -57,7 +58,7 @@ def _sha256(path: Path) -> str:
 
 def _counts(db_path: Path) -> dict[str, int]:
     out = {}
-    with sqlite3.connect(db_path) as c:
+    with closing(sqlite3.connect(db_path)) as c:  # closed, not just committed (Windows)
         for table in ("users", "conversations", "messages", "documents"):
             try:
                 out[table] = c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]

@@ -144,8 +144,8 @@ async def _check_port(s: Settings, r: Report, transport) -> None:
     try:
         # Only asks "is this our app?" on this PC, so certificate checks aren't needed here.
         async with httpx.AsyncClient(timeout=3, transport=transport, verify=False, trust_env=False) as c:
-            body = (await c.get(f"{scheme}://{check}:{s.port}/api/health")).json()
-        if "queued_requests" in body:
+            body = (await c.get(f"{scheme}://{check}:{s.port}/api/config")).json()
+        if "auth_mode" in body:
             r.ok(f"The app is already running on port {s.port}")
             return
     except (httpx.HTTPError, ValueError):
@@ -225,7 +225,9 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
     if db_file.is_file():
         import sqlite3
 
-        with sqlite3.connect(db_file) as c:
+        from contextlib import closing
+
+        with closing(sqlite3.connect(db_file)) as c:
             try:
                 failed, old_model = c.execute(
                     "SELECT SUM(status = 'error'), SUM(status = 'ready' AND IFNULL(embed_model, '') != ?) "

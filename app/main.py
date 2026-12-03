@@ -100,6 +100,7 @@ def create_app(
         llm.start()  # background health checks of the model servers
         yield
         await llm.close()
+        db.close()  # release the database file (Windows can't replace open files, e.g. on restore)
 
     app = FastAPI(title="Open Source Access", lifespan=lifespan)
     app.state.settings, app.state.db, app.state.llm, app.state.index = settings, db, llm, index

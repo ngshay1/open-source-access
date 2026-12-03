@@ -13,6 +13,7 @@ import platform
 import shutil
 import sqlite3
 import subprocess
+from contextlib import closing
 import sys
 import time
 from collections.abc import Callable
@@ -240,7 +241,7 @@ def count_users(data_dir: Path) -> int:
     if not db.is_file():
         return 0
     try:
-        with sqlite3.connect(db) as c:
+        with closing(sqlite3.connect(db)) as c:
             return c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     except sqlite3.Error:
         return 0
