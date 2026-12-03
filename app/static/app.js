@@ -526,7 +526,8 @@ async function loadSystem() {
     row("HTTPS", "Off", info.access.key === "network"
       ? "Logins cross the network unencrypted. Turn on HTTPS by re-running setup." : "");
   }
-  row("Capacity", `${info.performance.max_concurrent_generations} answer(s) at once`,
+  const perServer = (info.servers || []).length > 1 ? ` per server (${info.servers.length} servers)` : "";
+  row("Capacity", `${info.performance.max_concurrent_generations} answer(s) at once${perServer}`,
       `${info.performance.queued_requests} waiting now · ${info.performance.context_tokens.toLocaleString()}-token context · ${info.performance.rag_top_k} excerpts per document question · uploads up to ${info.performance.max_upload_mb} MB`);
   box.innerHTML = "";
   box.appendChild(dl);
