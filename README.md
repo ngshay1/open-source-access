@@ -119,6 +119,21 @@ Only statistics are kept, never message content: one row per answer with who, wh
 counts, wait and timing. Token counts are exact when the model server reports them, otherwise estimated.
 Records are kept for `USAGE_DAYS` (default 365). Set `USAGE_TRACKING=off` to stop recording.
 
+### Team workspaces
+
+Workspaces are groups of people, such as Sales or Accounting, with their own shared documents and
+instructions. Admins manage them under **Workspaces** in the sidebar: name, members, and optional
+instructions for the model (e.g. "Prices are in EUR; answer like our sales team").
+
+- **Members choose a workspace** above the chat. New chats in it search that workspace's documents (plus
+  your own and those shared with everyone), and its instructions are added to the system prompt. Chats
+  are tagged with their workspace but stay private to each person.
+- **When uploading,** choose who it's for: only me, a workspace you belong to, or everyone (admins only).
+  Other workspaces' documents are never visible or searchable.
+- **Your own uploads stay yours** everywhere, even if you leave the workspace. Removing someone from a
+  workspace removes their access to *other people's* documents in it.
+- **Deleting a workspace deletes nothing.** Its documents become private to whoever uploaded them.
+
 ### Accounts and passwords
 
 - Everyone can change their password under **Password** in the sidebar. Other devices are

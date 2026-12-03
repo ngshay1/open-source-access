@@ -88,6 +88,19 @@ CREATE TABLE IF NOT EXISTS usage_events (
     duration_ms       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_usage_time ON usage_events(created_at);
+
+-- Team workspaces: groups of users with shared documents and their own instructions
+CREATE TABLE IF NOT EXISTS workspaces (
+    id            TEXT PRIMARY KEY,
+    name          TEXT UNIQUE NOT NULL,
+    instructions  TEXT NOT NULL DEFAULT '',   -- added to the system prompt in this workspace's chats
+    created_at    REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workspace_members (
+    workspace_id  TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (workspace_id, user_id)
+);
 """
 
 USAGE_COLUMNS = ("created_at", "user_id", "username", "model", "status", "used_documents",
@@ -114,6 +127,10 @@ class Database:
             cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(messages)")}
             if "sources" not in cols:
                 self._conn.execute("ALTER TABLE messages ADD COLUMN sources TEXT")
+            for table in ("documents", "conversations"):
+                cols = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+                if "workspace_id" not in cols:  # NULL = not in a workspace
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN workspace_id TEXT")
             self._conn.commit()
 
     def close(self) -> None:
@@ -187,13 +204,14 @@ class Database:
         self._exec("DELETE FROM sessions WHERE token = ?", (token,))
 
     # ---- conversations ----
-    def create_conversation(self, user_id: str, title: str, model: str) -> str:
+    def create_conversation(self, user_id: str, title: str, model: str,
+                            workspace_id: str | None = None) -> str:
         cid = uuid.uuid4().hex
         now = time.time()
         self._exec(
-            "INSERT INTO conversations (id, user_id, title, model, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (cid, user_id, title, model, now, now),
+            "INSERT INTO conversations (id, user_id, title, model, created_at, updated_at, workspace_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (cid, user_id, title, model, now, now, workspace_id),
         )
         return cid
 
@@ -218,7 +236,7 @@ class Database:
 
     def list_conversations(self, user_id: str) -> list[dict]:
         rows = self._exec(
-            "SELECT id, title, model, updated_at FROM conversations "
+            "SELECT id, title, model, updated_at, workspace_id FROM conversations "
             "WHERE user_id = ? ORDER BY updated_at DESC",
             (user_id,),
         )
@@ -245,13 +263,14 @@ class Database:
 
     # ---- documents ----
     def create_document(
-        self, user_id: str, filename: str, ext: str, size: int, shared: bool
+        self, user_id: str, filename: str, ext: str, size: int, shared: bool,
+        workspace_id: str | None = None,
     ) -> str:
         did = uuid.uuid4().hex
         self._exec(
-            "INSERT INTO documents (id, user_id, filename, ext, size, shared, status, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'processing', ?)",
-            (did, user_id, filename, ext, size, int(shared), time.time()),
+            "INSERT INTO documents (id, user_id, filename, ext, size, shared, status, created_at, workspace_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'processing', ?, ?)",
+            (did, user_id, filename, ext, size, int(shared), time.time(), workspace_id),
         )
         return did
 
@@ -259,13 +278,22 @@ class Database:
         rows = self._exec("SELECT * FROM documents WHERE id = ?", (doc_id,))
         return dict(rows[0]) if rows else None
 
+    # A user can see: their own documents, documents shared with everyone, and
+    # documents shared with a workspace they belong to.
+    _VISIBLE = ("(d.user_id = ? OR d.shared = 1 OR d.workspace_id IN "
+                "(SELECT workspace_id FROM workspace_members WHERE user_id = ?))")
+
     def list_documents(self, user_id: str) -> list[dict]:
-        """Documents a user can see: their own plus shared ones."""
+        """Documents a user can see (see _VISIBLE)."""
         rows = self._exec(
-            "SELECT * FROM documents WHERE user_id = ? OR shared = 1 ORDER BY created_at DESC",
-            (user_id,),
+            f"SELECT d.* FROM documents d WHERE {self._VISIBLE} ORDER BY d.created_at DESC",
+            (user_id, user_id),
         )
         return [dict(r) for r in rows]
+
+    def can_see_document(self, user_id: str, doc_id: str) -> bool:
+        return bool(self._exec(f"SELECT 1 FROM documents d WHERE d.id = ? AND {self._VISIBLE}",
+                               (doc_id, user_id, user_id)))
 
     def all_documents(self) -> list[dict]:
         return [dict(r) for r in self._exec("SELECT * FROM documents ORDER BY created_at")]
@@ -283,13 +311,17 @@ class Database:
         sets = ", ".join(f"{k} = ?" for k in fields)
         self._exec(f"UPDATE documents SET {sets} WHERE id = ?", (*fields.values(), doc_id))
 
-    def searchable_documents(self, user_id: str, doc_ids: list[str] | None = None) -> list[dict]:
+    def searchable_documents(self, user_id: str, doc_ids: list[str] | None = None,
+                             workspace_id: str | None = None) -> list[dict]:
+        """Documents a question searches: your own, those shared with everyone, and (in a
+        workspace chat) that workspace's. Other workspaces' documents stay out of it."""
         rows = [
             dict(r)
             for r in self._exec(
-                "SELECT id, filename, embed_model FROM documents "
-                "WHERE (user_id = ? OR shared = 1) AND status = 'ready'",
-                (user_id,),
+                "SELECT d.id, d.filename, d.embed_model FROM documents d "
+                "WHERE (d.user_id = ? OR d.shared = 1 OR (d.workspace_id = ? AND d.workspace_id IN "
+                "(SELECT workspace_id FROM workspace_members WHERE user_id = ?))) AND d.status = 'ready'",
+                (user_id, workspace_id, user_id),
             )
         ]
         if doc_ids is not None:
@@ -373,3 +405,52 @@ class Database:
 
     def prune_usage(self, before: float) -> None:
         self._exec("DELETE FROM usage_events WHERE created_at < ?", (before,))
+
+    # ---- workspaces ----
+    def create_workspace(self, name: str, instructions: str = "") -> str:
+        wid = uuid.uuid4().hex
+        self._exec("INSERT INTO workspaces (id, name, instructions, created_at) VALUES (?, ?, ?, ?)",
+                   (wid, name, instructions, time.time()))
+        return wid
+
+    def get_workspace(self, wid: str) -> dict | None:
+        rows = self._exec("SELECT * FROM workspaces WHERE id = ?", (wid,))
+        return dict(rows[0]) if rows else None
+
+    def update_workspace(self, wid: str, name: str | None = None, instructions: str | None = None) -> None:
+        if name is not None:
+            self._exec("UPDATE workspaces SET name = ? WHERE id = ?", (name, wid))
+        if instructions is not None:
+            self._exec("UPDATE workspaces SET instructions = ? WHERE id = ?", (instructions, wid))
+
+    def delete_workspace(self, wid: str) -> None:
+        """Documents shared with it become private to their owners; chats keep existing."""
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE documents SET workspace_id = NULL WHERE workspace_id = ?", (wid,))
+            self._conn.execute("UPDATE conversations SET workspace_id = NULL WHERE workspace_id = ?", (wid,))
+            self._conn.execute("DELETE FROM workspace_members WHERE workspace_id = ?", (wid,))
+            self._conn.execute("DELETE FROM workspaces WHERE id = ?", (wid,))
+
+    def set_workspace_members(self, wid: str, user_ids: list[str]) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM workspace_members WHERE workspace_id = ?", (wid,))
+            self._conn.executemany(
+                "INSERT INTO workspace_members (workspace_id, user_id) "
+                "SELECT ?, id FROM users WHERE id = ?", [(wid, u) for u in dict.fromkeys(user_ids)])
+
+    def list_workspaces(self, user_id: str | None = None) -> list[dict]:
+        """All workspaces (user_id None) or the ones a user belongs to, with member ids."""
+        if user_id is None:
+            rows = self._exec("SELECT * FROM workspaces ORDER BY name")
+        else:
+            rows = self._exec("SELECT w.* FROM workspaces w JOIN workspace_members m ON m.workspace_id = w.id "
+                              "WHERE m.user_id = ? ORDER BY w.name", (user_id,))
+        out = [dict(r) for r in rows]
+        for w in out:
+            w["member_ids"] = [r["user_id"] for r in self._exec(
+                "SELECT user_id FROM workspace_members WHERE workspace_id = ?", (w["id"],))]
+        return out
+
+    def is_member(self, wid: str, user_id: str) -> bool:
+        return bool(self._exec("SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?",
+                               (wid, user_id)))

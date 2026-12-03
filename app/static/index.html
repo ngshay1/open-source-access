@@ -48,6 +48,7 @@
         <div id="user-box" class="hidden">
           <span id="user-name"></span>
           <button id="admin-btn" class="link hidden">Users</button>
+          <button id="workspaces-btn" class="link hidden">Workspaces</button>
           <button id="password-btn" class="link">Password</button>
           <button id="logout-btn" class="link">Sign out</button>
         </div>
@@ -57,6 +58,8 @@
     <main class="chat">
       <header class="chat-head">
         <button id="menu-btn" class="link menu">☰</button>
+        <label id="workspace-box" class="hidden" title="Workspace for new chats: its documents and instructions apply">
+          Workspace <select id="workspace-select"></select></label>
         <label>Model <select id="model-select"></select></label>
         <label class="inline toggle" title="Answer using your uploaded documents, with citations">
           <input type="checkbox" id="use-docs"> Use documents
@@ -136,6 +139,21 @@
     <button id="system-close" class="link">Close</button>
   </dialog>
 
+  <!-- Admin: team workspaces -->
+  <dialog id="ws-dialog" class="wide">
+    <h2>Workspaces</h2>
+    <p class="muted small">Groups of people with their own shared documents and instructions, e.g. Sales or
+      Accounting. Members pick the workspace above the chat; its documents are searched and its instructions
+      apply. Chats stay private to each person.</p>
+    <div id="ws-list"></div>
+    <form id="ws-new" class="ws-new">
+      <input name="name" placeholder="New workspace name" maxlength="80" required>
+      <button type="submit">Create workspace</button>
+    </form>
+    <p id="ws-new-error" class="error"></p>
+    <button id="ws-close" class="link">Close</button>
+  </dialog>
+
   <!-- Documents library -->
   <dialog id="docs-dialog" class="wide">
     <h2>Documents</h2>
@@ -146,7 +164,7 @@
         <input id="file-input" type="file" multiple hidden>
         <span>Drop files here or <u>browse</u></span>
       </label>
-      <label id="share-box" class="inline hidden"><input id="share-input" type="checkbox"> Share with everyone</label>
+      <label id="share-box" class="inline hidden">Share with <select id="share-select"></select></label>
     </form>
     <p id="docs-error" class="error"></p>
     <div id="docs-banner" class="docs-banner hidden"></div>
@@ -162,5 +180,6 @@
   <script src="/static/markdown.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/usage.js"></script>
+  <script src="/static/workspaces.js"></script>
 </body>
 </html>
