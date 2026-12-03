@@ -100,6 +100,7 @@ def test_restore_round_trip(populated, tmp_path):
     assert env.read_text() == "LLM_API_KEY=changed\n"                  # .env only with with_env
     assert any("before-restore" in b.path.name for b in backup.list_backups(s.backup_dir))
 
+    c.app.state.db.close()  # stop "the app" before restoring again (Windows can't replace open files)
     backup.restore_backup(saved, s.data_dir, env, with_env=True)
     assert env.read_text() == "LLM_API_KEY=secret\nDEFAULT_MODEL=m\n"
     assert list(tmp_path.glob(".env.bak-*"))                          # previous .env kept
