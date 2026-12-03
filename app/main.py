@@ -21,7 +21,8 @@ from . import auth, doctor, tls, usage, wizard
 from .config import Settings, load_settings
 from .db import LOCAL_USER_ID, Database
 from .documents import SUPPORTED_EXTENSIONS
-from .llm import LLMClient, LLMError
+from .llm import LLMError
+from .pool import ModelPool
 from .context import estimate_tokens, fit
 from .rag import DocumentIndex, build_context_prompt
 from .ratelimit import LoginLimiter
@@ -80,8 +81,8 @@ def create_app(
 ) -> FastAPI:
     settings = settings or load_settings()
     db = Database(settings.db_path)
-    llm = LLMClient(
-        settings.llm_base_url,
+    llm = ModelPool(
+        settings.llm_base_urls,
         settings.llm_api_key,
         settings.max_concurrent_generations,
         settings.queue_timeout_seconds,
@@ -98,6 +99,7 @@ def create_app(
     async def lifespan(_app: FastAPI):
         index.resume_pending()
         db.prune_usage(time.time() - settings.usage_days * 86400)
+        llm.start()  # background health checks of the model servers
         yield
         await llm.close()
         db.close()  # release the database file (Windows can't replace open files, e.g. on restore)
@@ -302,6 +304,7 @@ def create_app(
             "profile": describe(current),
             "profile_customized": current is None,
             "recommended": describe(recommended),
+            "servers": llm.status(),
             "runtime": {"key": runtime,
                         "label": wizard.RUNTIMES.get(runtime, ("Custom server",))[0],
                         "url": settings.llm_base_url},

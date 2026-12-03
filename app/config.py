@@ -66,6 +66,13 @@ class Settings:
     # Name of the hardware profile chosen at setup (deploy/profiles/<name>); informational.
     hardware_profile: str = ""
 
+    # Several model servers (comma-separated); empty = just llm_base_url.
+    llm_base_urls_setting: tuple[str, ...] = ()
+
+    @property
+    def llm_base_urls(self) -> list[str]:
+        return list(self.llm_base_urls_setting) or [self.llm_base_url]
+
     @property
     def upload_dir(self) -> Path:
         return self.data_dir / "uploads"
@@ -87,7 +94,9 @@ def load_settings(env_file: str | None = ".env") -> Settings:
     if auth_mode not in ("none", "local"):
         raise ValueError(f"AUTH_MODE must be 'none' or 'local', got {auth_mode!r}")
     return Settings(
-        llm_base_url=e("LLM_BASE_URL", "http://localhost:11434/v1").rstrip("/"),
+        llm_base_url=(e("LLM_BASE_URLS", "").split(",")[0].strip()
+                      or e("LLM_BASE_URL", "http://localhost:11434/v1")).rstrip("/"),
+        llm_base_urls_setting=tuple(u.strip().rstrip("/") for u in e("LLM_BASE_URLS", "").split(",") if u.strip()),
         llm_api_key=e("LLM_API_KEY", ""),
         default_model=e("DEFAULT_MODEL", "llama3.2:3b"),
         host=e("HOST", "127.0.0.1"),

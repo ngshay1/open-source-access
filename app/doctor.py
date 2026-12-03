@@ -20,7 +20,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import Settings
-from .llm import LLMClient, LLMError
+from .llm import LLMError
+from .pool import ModelPool
 
 GB = 1024**3
 
@@ -158,7 +159,7 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
     r = Report()
 
     # ---- settings
-    r.info("Settings", f"hardware profile {s.hardware_profile or '(not set)'}\nmodel server {s.llm_base_url}\nchat model {s.default_model}, "
+    r.info("Settings", f"hardware profile {s.hardware_profile or '(not set)'}\nmodel server{'s' if len(s.llm_base_urls) > 1 else ''} {', '.join(s.llm_base_urls)}\nchat model {s.default_model}, "
                        f"embedding model {s.embed_model or '(none: keyword search only)'}\n"
                        f"app on {s.host}:{s.port}, AUTH_MODE={s.auth_mode}, "
                        f"{s.max_concurrent_generations} generation(s) at once, context {s.context_tokens} tokens")
@@ -274,19 +275,38 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
                "Recommended profile: ai-workstation-300 (128 GB) or large (64 GB). Choose it by re-running "
                "the installer or: python -m app.cli setup. Guide: docs/corsair-ai-workstation-300.md")
 
-    # ---- model server
-    llm = LLMClient(s.llm_base_url, s.llm_api_key, transport=transport, queue_timeout=30)
+    # ---- model server(s)
+    llm = ModelPool(s.llm_base_urls, s.llm_api_key, transport=transport, queue_timeout=30)
     try:
-        try:
-            models = await llm.list_models()
-        except LLMError as exc:
-            r.fail("Model server unreachable", f"{exc}\nIs Ollama / LM Studio / Lemonade running? "
-                   f"Check LLM_BASE_URL in .env.")
-            return r
-        r.ok(f"Model server reachable ({len(models)} model(s))", ", ".join(models[:12]))
+        await llm.refresh()
+        servers = llm.servers
+        up = [x for x in servers if x.healthy]
+        hint = "Is Ollama / LM Studio / Lemonade running? Check LLM_BASE_URL(S) in .env."
+        if len(servers) == 1:
+            if not up:
+                r.fail("Model server unreachable", f"{servers[0].last_error}\n{hint}")
+                return r
+            models = sorted(up[0].models)
+            r.ok(f"Model server reachable ({len(models)} model(s))", ", ".join(models[:12]))
+        else:
+            for x in servers:
+                if x.healthy:
+                    r.ok(f"Model server {x.url} reachable ({len(x.models)} model(s), {x.latency_ms} ms)",
+                         ", ".join(sorted(x.models)[:12]))
+                else:
+                    r.warn(f"Model server {x.url} is down", f"{x.last_error}\nThe other servers keep serving.")
+            if not up:
+                r.fail("No model server reachable", hint)
+                return r
+            models = sorted(set().union(*(x.models for x in up)))
 
         if s.default_model in models:
-            r.ok(f"Chat model {s.default_model} is installed")
+            missing = [x.url for x in up if s.default_model not in x.models]
+            if missing:
+                r.warn(f"Chat model {s.default_model} is installed on only some servers",
+                       "Not on: " + ", ".join(missing) + ". Requests use the servers that have it.")
+            else:
+                r.ok(f"Chat model {s.default_model} is installed")
         else:
             r.fail(f"Chat model {s.default_model} is not installed",
                    f"Ollama: ollama pull {s.default_model}   (or set DEFAULT_MODEL in .env)")
@@ -308,7 +328,7 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
     return r
 
 
-async def _check_generation(s: Settings, llm: LLMClient, r: Report) -> None:
+async def _check_generation(s: Settings, llm: ModelPool, r: Report) -> None:
     start = time.perf_counter()
     first = None
     chunks = 0

@@ -128,6 +128,9 @@ svg.chart .hit.on { fill: var(--text); fill-opacity: .06; }
 .status-links { display: inline-flex; gap: 2px; }
 
 /* ---- system panel ---- */
+.server-list { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 6px; font-size: 14px; }
+.server-state.up { color: #1a7f4b; }
+.server-state.down { color: var(--error); }
 .status-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .status-row .link { font-size: 13px; padding: 2px 4px; }
 .system-info dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
