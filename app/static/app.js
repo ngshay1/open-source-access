@@ -27,16 +27,6 @@ async function api(path, opts = {}) {
 }
 
 // ---------- rendering ----------
-function escapeHtml(s) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
-// Tiny, safe formatter: fenced code blocks and inline code. Everything is escaped first.
-function format(text) {
-  return escapeHtml(text)
-    .replace(/\n?```[\w-]*\n?([\s\S]*?)(```\n?|$)/g, (_, code) => `<pre><code>${code.replace(/\n$/, "")}</code></pre>`)
-    .replace(/`([^`\n]+)`/g, "<code>$1</code>");
-}
 
 function addMessage(role, text, sources = null) {
   const empty = $("messages").querySelector(".empty");
@@ -51,30 +41,15 @@ function addMessage(role, text, sources = null) {
 }
 
 // ---------- citations ----------
-function sourceUrl(s) {
-  return `/api/documents/${encodeURIComponent(s.document_id)}/file` + (s.page ? `#page=${s.page}` : "");
-}
+const sourceUrl = (s) => Markdown.sourceUrl(s);
 
-// Turn "[1]" / "[1, 2]" in the answer into links to the cited document (outside code blocks).
-function linkCitations(html, sources) {
-  if (!sources || !sources.length) return html;
-  const byN = new Map(sources.map((s) => [s.n, s]));
-  return html.split(/(<pre>[\s\S]*?<\/pre>)/).map((part) => {
-    if (part.startsWith("<pre>")) return part;
-    return part.replace(/(^|[\s.,;:!?()\]])\[(\d+(?:\s*,\s*\d+)*)\]/g, (m, pre, nums) => {
-      const links = nums.split(",").map((n) => {
-        const s = byN.get(Number(n.trim()));
-        if (!s) return null;
-        const title = escapeHtml(`${s.filename}${s.page ? ", page " + s.page : ""}`);
-        return `<a class="cite" href="${sourceUrl(s)}" target="_blank" rel="noopener" title="${title}">[${s.n}]</a>`;
-      });
-      return links.every(Boolean) ? pre + links.join("") : m;
-    });
-  }).join("");
-}
-
+// Answers are Markdown (see markdown.js); your own messages stay plain text.
 function renderText(el, text) {
-  el.innerHTML = linkCitations(format(text), el._sources);
+  if (el.classList.contains("user")) {
+    el.textContent = text;
+    return;
+  }
+  Markdown.render(el, text, el._sources);
   // Fade sources the answer didn't cite (once it has cited at least one).
   if (el._bar) {
     const cited = new Set([...el.querySelectorAll("a.cite")].map((a) => a.textContent));
@@ -247,6 +222,18 @@ async function send(text) {
   const out = addMessage("assistant", "");
   out.classList.add("cursor");
   let reply = "";
+  // Re-render at most once per frame while tokens stream in.
+  let renderQueued = false;
+  const scheduleRender = () => {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      if (out.classList.contains("error")) return; // an error message replaced the answer
+      renderText(out, reply);
+      scrollDown();
+    });
+  };
   let thinking = null; // { box, body, started } while a reasoning model thinks
   const finishThinking = () => {
     if (!thinking || thinking.done) return;
@@ -313,8 +300,7 @@ async function send(text) {
         } else if (ev.type === "token") {
           finishThinking();
           reply += ev.text;
-          renderText(out, reply);
-          scrollDown();
+          scheduleRender();
         } else if (ev.type === "error") {
           throw new Error(ev.message);
         }

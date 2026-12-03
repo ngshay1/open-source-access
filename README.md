@@ -23,6 +23,9 @@ without changing any code.
 ## Features
 
 - Chat UI with streaming responses, a model picker, a stop button and saved conversations
+- Answers are formatted (headings, lists, tables, code with a Copy button). The formatting is safe: raw HTML
+  in an answer is shown as text, and images are shown as links instead of loading, so a document can't
+  trick the app into contacting outside servers. The libraries are bundled, so it all works offline
 - Works with **reasoning models** (gpt-oss, Qwen3, DeepSeek-R1): their thinking shows in a collapsible box above the answer
 - **Document Q&A:** upload PDF, Word, text, Markdown or CSV files and ask questions about them.
   Answers cite their sources, and each citation opens the original file at the right PDF page.
