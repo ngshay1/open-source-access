@@ -475,7 +475,24 @@ async function loadSystem() {
   }
   row("Hardware", info.hardware.description,
       info.hardware.amd_gpu_gb ? `GPU can use ${info.hardware.amd_gpu_gb} GB` : "");
-  row("Model program", info.runtime.label, info.runtime.url);
+  if ((info.servers || []).length > 1) {
+    // Several machines: one line each, with status, load and models.
+    const up = info.servers.filter((x) => x.healthy).length;
+    const dd = row("Model servers", `${up} of ${info.servers.length} up`, "Requests go to the least busy server that has the model.");
+    const list = el("ul", "server-list");
+    for (const x of info.servers) {
+      const li = el("li");
+      const state = x.healthy ? "up" : x.healthy === false ? "down" : "not checked yet";
+      li.append(el("span", `server-state ${x.healthy ? "up" : "down"}`, x.healthy ? "●" : "○"), " ",
+                el("strong", "", x.url), ` · ${state}`);
+      if (x.healthy) li.append(` · ${x.active}/${x.capacity} busy${x.waiting ? `, ${x.waiting} waiting` : ""} · ${x.latency_ms} ms`);
+      li.appendChild(el("div", "note", x.healthy ? (x.models.join(", ") || "no models") : (x.error || "")));
+      list.appendChild(li);
+    }
+    dd.appendChild(list);
+  } else {
+    row("Model program", info.runtime.label, info.runtime.url);
+  }
   row("Models", `Chat: ${info.models.chat}`, `Document search: ${info.models.embedding || "keyword only"}`);
   row("Who can connect", info.access.label, `${info.access.host}:${info.access.port}`);
   const b = info.backups;
