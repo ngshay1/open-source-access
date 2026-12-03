@@ -80,6 +80,10 @@ class QueueFullError(LLMError):
     pass
 
 
+class ServerUnreachable(LLMError):
+    """The server didn't answer at all (connection refused, timeout...): it may be down."""
+
+
 class LLMClient:
     def __init__(
         self,
@@ -101,6 +105,8 @@ class LLMClient:
         self._slots = asyncio.Semaphore(max_concurrent)
         self._queue_timeout = queue_timeout
         self.waiting = 0
+        self.active = 0   # generations in progress
+        self.capacity = max_concurrent
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -109,8 +115,10 @@ class LLMClient:
         try:
             r = await self._client.get("/models")
             r.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise LLMError(f"Model server error: {exc}") from exc
         except httpx.HTTPError as exc:
-            raise LLMError(f"Model server unreachable: {exc}") from exc
+            raise ServerUnreachable(f"Model server unreachable: {exc}") from exc
         return sorted(m["id"] for m in r.json().get("data", []))
 
     async def health(self) -> bool:
@@ -125,7 +133,7 @@ class LLMClient:
         try:
             r = await self._client.post("/embeddings", json={"model": model, "input": texts})
         except httpx.HTTPError as exc:
-            raise LLMError(f"Model server unreachable: {exc}") from exc
+            raise ServerUnreachable(f"Model server unreachable: {exc}") from exc
         if r.status_code >= 400:
             raise LLMError(
                 f"Embedding model {model!r} failed ({r.status_code}). "
@@ -153,6 +161,7 @@ class LLMClient:
             raise QueueFullError("Server busy, please try again shortly.") from exc
         finally:
             self.waiting -= 1
+        self.active += 1
         try:
             payload = {"model": model, "messages": messages, "stream": True, **options}
             async with self._client.stream("POST", "/chat/completions", json=payload) as r:
@@ -182,6 +191,7 @@ class LLMClient:
                 for part in splitter.flush():
                     yield part
         except httpx.HTTPError as exc:
-            raise LLMError(f"Model server unreachable: {exc}") from exc
+            raise ServerUnreachable(f"Model server unreachable: {exc}") from exc
         finally:
+            self.active -= 1
             self._slots.release()
