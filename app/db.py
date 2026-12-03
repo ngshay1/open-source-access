@@ -70,7 +70,29 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(document_id, idx);
 -- Keyword index; rowid = chunks.id
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, tokenize='porter unicode61');
+
+-- Usage statistics: one row per answer. No message content is stored.
+CREATE TABLE IF NOT EXISTS usage_events (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at        REAL NOT NULL,
+    user_id           TEXT NOT NULL,
+    username          TEXT NOT NULL,
+    model             TEXT NOT NULL,
+    status            TEXT NOT NULL,      -- ok | error | stopped
+    used_documents    INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    tokens_exact      INTEGER NOT NULL DEFAULT 0,  -- 1 = reported by the server, 0 = estimated
+    queue_wait_ms     INTEGER NOT NULL DEFAULT 0,
+    first_token_ms    INTEGER,                     -- request start to first output
+    duration_ms       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_usage_time ON usage_events(created_at);
 """
+
+USAGE_COLUMNS = ("created_at", "user_id", "username", "model", "status", "used_documents",
+                 "prompt_tokens", "completion_tokens", "tokens_exact", "queue_wait_ms",
+                 "first_token_ms", "duration_ms")
 
 DOC_COLUMNS = {"status", "note", "chunk_count", "embed_model"}
 
@@ -334,3 +356,16 @@ class Database:
             (doc_id,),
         )
         self._conn.execute("DELETE FROM chunks WHERE document_id = ?", (doc_id,))
+
+    # ---- usage statistics ----
+    def add_usage(self, **fields) -> None:
+        cols = [c for c in USAGE_COLUMNS if c in fields]
+        self._exec(f"INSERT INTO usage_events ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                   tuple(fields[c] for c in cols))
+
+    def usage_since(self, since: float) -> list[dict]:
+        return [dict(r) for r in self._exec(
+            "SELECT * FROM usage_events WHERE created_at >= ? ORDER BY created_at", (since,))]
+
+    def prune_usage(self, before: float) -> None:
+        self._exec("DELETE FROM usage_events WHERE created_at < ?", (before,))

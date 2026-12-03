@@ -56,6 +56,9 @@ class Settings:
     ocr_languages: str = "eng"      # Tesseract language codes, e.g. "eng+deu"
     ocr_tesseract: str = ""         # path to tesseract, if not on PATH
     ocr_max_pages: int = 300
+    # Usage statistics for the admin dashboard (no message content is stored).
+    usage_tracking: bool = True
+    usage_days: int = 365
 
     @property
     def backup_dir(self) -> Path:
@@ -111,5 +114,7 @@ def load_settings(env_file: str | None = ".env") -> Settings:
         ocr_languages=e("OCR_LANGUAGES", "eng").strip() or "eng",
         ocr_tesseract=e("OCR_TESSERACT", "").strip(),
         ocr_max_pages=max(1, int(e("OCR_MAX_PAGES", "300"))),
+        usage_tracking=e("USAGE_TRACKING", "on").strip().lower() not in ("off", "0", "false", "no"),
+        usage_days=max(1, int(e("USAGE_DAYS", "365"))),
         hardware_profile=e("HARDWARE_PROFILE", ""),
     )

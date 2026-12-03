@@ -40,7 +40,10 @@
       <div class="sidebar-foot">
         <div class="status-row">
           <div id="server-status" class="status">Checking model server…</div>
-          <button id="system-btn" class="link hidden">System</button>
+          <span class="status-links">
+            <button id="usage-btn" class="link hidden">Usage</button>
+            <button id="system-btn" class="link hidden">System</button>
+          </span>
         </div>
         <div id="user-box" class="hidden">
           <span id="user-name"></span>
@@ -104,6 +107,22 @@
     </form>
   </dialog>
 
+  <!-- Admin: usage dashboard -->
+  <dialog id="usage-dialog" class="wide usage">
+    <div class="usage-head">
+      <h2>Usage</h2>
+      <div id="usage-range" class="segmented" role="group" aria-label="Period">
+        <button type="button" data-days="7">7 days</button>
+        <button type="button" data-days="30">30 days</button>
+        <button type="button" data-days="90">90 days</button>
+      </div>
+      <a id="usage-csv" class="small" href="/api/admin/usage.csv?days=30" download>Download CSV</a>
+    </div>
+    <p class="muted small">Who asks how much, when, and how long answers take. No message content is recorded.</p>
+    <div id="usage-body"></div>
+    <button id="usage-close" class="link">Close</button>
+  </dialog>
+
   <!-- Admin: system status (read-only) -->
   <dialog id="system-dialog" class="wide">
     <h2>System</h2>
@@ -142,5 +161,6 @@
   <script src="/static/vendor/marked.umd.js"></script>
   <script src="/static/markdown.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/usage.js"></script>
 </body>
 </html>

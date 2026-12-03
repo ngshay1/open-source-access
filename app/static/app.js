@@ -777,6 +777,7 @@ async function startApp() {
   $("doc-types").textContent = `Supported: ${state.config.document_types.join(" ")} (max ${state.config.max_upload_mb} MB).`;
   $("share-box").classList.toggle("hidden", !(state.config.auth_mode === "local" && state.user.is_admin));
   $("system-btn").classList.toggle("hidden", !state.user.is_admin);
+  $("usage-btn").classList.toggle("hidden", !state.user.is_admin);
   $("use-docs").checked = store.get("useDocs") === "1";
   await Promise.all([loadModels(), loadConversations(), loadDocuments()]);
   $("input").focus();

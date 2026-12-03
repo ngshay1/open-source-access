@@ -103,6 +103,22 @@ automatically when the IP address changes or expiry nears.
   current CA doesn't allow.
 - Use `https://`. A plain `http://` address to the same port gets no response.
 
+### Usage dashboard
+
+Admins can open **Usage** at the bottom of the sidebar to see how the app is used, for 7, 30 or 90 days:
+- how many questions were asked, and by how many people
+- how long answers take to start, and how fast they stream
+- tokens used, and failures
+- charts of questions per day, the busiest hours and daily wait times
+- a per-person table
+
+It also gives plain advice, e.g. "about 1 in 20 questions waited over 10 s: raise concurrency or add
+a machine". **Download CSV** exports the raw records.
+
+Only statistics are kept, never message content: one row per answer with who, when, the model, token
+counts, wait and timing. Token counts are exact when the model server reports them, otherwise estimated.
+Records are kept for `USAGE_DAYS` (default 365). Set `USAGE_TRACKING=off` to stop recording.
+
 ### Accounts and passwords
 
 - Everyone can change their password under **Password** in the sidebar. Other devices are
