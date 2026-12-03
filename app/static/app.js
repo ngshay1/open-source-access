@@ -174,6 +174,7 @@ async function loadConversations() {
     a.href = "#";
     a.textContent = c.title;
     a.title = `${c.title} (${c.model})`;
+
     a.onclick = (e) => { e.preventDefault(); openConversation(c.id); };
     const del = document.createElement("button");
     del.textContent = "✕";
@@ -184,7 +185,11 @@ async function loadConversations() {
       if (state.conversationId === c.id) newChat();
       loadConversations();
     };
-    li.append(a, del);
+    li.appendChild(a);
+    // Workspace badge beside the title (never cut off with it)
+    const wsName = c.workspace_id && Workspaces.nameOf(c.workspace_id);
+    if (wsName) li.appendChild(el("span", "badge ws-badge", wsName));
+    li.appendChild(del);
     ul.appendChild(li);
   }
 }
@@ -192,6 +197,7 @@ async function loadConversations() {
 async function openConversation(id) {
   const conv = await api(`/api/conversations/${id}`);
   state.conversationId = id;
+  Workspaces.showConversation(conv);
   clearMessages();
   for (const m of conv.messages) addMessage(m.role, m.content, m.sources);
   const sel = $("model-select");
@@ -257,6 +263,7 @@ async function send(text) {
         model: $("model-select").value || null,
         use_documents: $("use-docs").checked,
         document_ids: $("use-docs").checked ? chosenDocumentIds() : null,
+        workspace_id: state.conversationId ? null : Workspaces.current(),
       }),
     });
     if (!res.ok) {
@@ -685,6 +692,7 @@ function renderDocuments() {
       meta.append(" ", b);
     };
     if (d.shared) badge("shared");
+    if (d.workspace) badge(d.workspace.name, "Shared with this workspace");
     if (d.status === "ready" && !d.semantic) badge("keyword search only", d.note || "No embedding model available");
     if (d.status === "ready" && /OCR/.test(d.note || "")) badge("OCR", d.note);
     if (d.outdated && d.status !== "error") badge("re-index recommended", d.outdated);
@@ -725,7 +733,7 @@ async function uploadFiles(files) {
     }
     const fd = new FormData();
     fd.append("file", file);
-    fd.append("shared", $("share-input").checked ? "true" : "false");
+    fd.append("share", Workspaces.shareValue() || "private");
     const res = await fetch("/api/documents", { method: "POST", body: fd, credentials: "same-origin" });
     if (res.ok) uploaded++;
     else {
@@ -793,7 +801,7 @@ async function startApp() {
   }
   $("file-input").accept = state.config.document_types.join(",");
   $("doc-types").textContent = `Supported: ${state.config.document_types.join(" ")} (max ${state.config.max_upload_mb} MB).`;
-  $("share-box").classList.toggle("hidden", !(state.config.auth_mode === "local" && state.user.is_admin));
+  await Workspaces.load();
   $("system-btn").classList.toggle("hidden", !state.user.is_admin);
   $("use-docs").checked = store.get("useDocs") === "1";
   await Promise.all([loadModels(), loadConversations(), loadDocuments()]);

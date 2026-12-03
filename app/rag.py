@@ -172,10 +172,11 @@ class DocumentIndex:
 
     # ------------------------------------------------------------ retrieval
     async def search(
-        self, user_id: str, query: str, k: int | None = None, doc_ids: list[str] | None = None
+        self, user_id: str, query: str, k: int | None = None, doc_ids: list[str] | None = None,
+        workspace_id: str | None = None,
     ) -> list[dict]:
         k = k or self.settings.rag_top_k
-        docs = self.db.searchable_documents(user_id, doc_ids)
+        docs = self.db.searchable_documents(user_id, doc_ids, workspace_id)
         if not docs or not query.strip():
             return []
         rankings = [self.db.keyword_search(fts_query(query), [d["id"] for d in docs], CANDIDATES)]

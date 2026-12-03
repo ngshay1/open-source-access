@@ -87,6 +87,16 @@ dialog::backdrop { background: rgb(0 0 0 / 0.4); }
 #add-user-form { display: grid; gap: 8px; }
 .inline { display: flex; gap: 6px; align-items: center; }
 
+/* ---- workspaces ---- */
+.ws-badge { font-size: 10px; flex-shrink: 0; margin: 0 2px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#workspace-select { margin-left: 6px; max-width: 30vw; }
+.ws-card { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px; }
+.ws-card input, .ws-card textarea { width: 100%; }
+.ws-members { border: 1px solid var(--border); border-radius: 8px; display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 12px; }
+.ws-members legend { font-size: 13px; color: var(--muted); padding: 0 4px; }
+.ws-new { display: flex; gap: 8px; }
+.ws-new input { flex: 1; }
+
 /* ---- system panel ---- */
 .server-list { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 6px; font-size: 14px; }
 .server-state.up { color: #1a7f4b; }
