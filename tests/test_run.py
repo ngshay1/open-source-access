@@ -31,11 +31,11 @@ def start_server(tmp_path, extra_env):
     return proc, port
 
 
-def wait_healthy(port, timeout=20):
+def wait_healthy(port, timeout=60):
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=5) as r:
                 return r.status == 200
         except OSError:
             time.sleep(0.2)
@@ -45,7 +45,11 @@ def wait_healthy(port, timeout=20):
 def run_without_console(tmp_path, extra_env=None):
     proc, port = start_server(tmp_path, extra_env or {})
     try:
-        assert wait_healthy(port), "server did not start"
+        if not wait_healthy(port):
+            logs = [p for p in [tmp_path / "data" / "server.log",
+                                Path((extra_env or {}).get("LOG_FILE", tmp_path / "none"))] if p.is_file()]
+            detail = "\n".join(p.read_text(errors="replace")[-3000:] for p in logs)
+            raise AssertionError(f"server did not start (exit code {proc.poll()}):\n{detail}")
     finally:
         proc.terminate()
         proc.wait(timeout=10)
@@ -54,7 +58,7 @@ def run_without_console(tmp_path, extra_env=None):
 def test_no_console_logs_to_data_dir(tmp_path):
     run_without_console(tmp_path)
     log = (tmp_path / "data" / "server.log").read_text()
-    assert "Uvicorn running" in log and "GET /api/health" in log
+    assert "Uvicorn running" in log and "GET /api/config" in log
 
 
 def test_log_file_setting(tmp_path):

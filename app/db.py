@@ -116,6 +116,10 @@ class Database:
                 self._conn.execute("ALTER TABLE messages ADD COLUMN sources TEXT")
             self._conn.commit()
 
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
     def _exec(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
         with self._lock:
             cur = self._conn.execute(sql, params)

@@ -86,7 +86,7 @@ async def test_port_conflicts(tmp_path):
         r = await check(settings(tmp_path, port=port), server(), generate=False, port_transport=not_us)
         assert statuses(r)[f"Port {port} is used by another program"] == "FAIL"
         # ...but if it's this app already running, that's fine.
-        us = httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True, "queued_requests": 0}))
+        us = httpx.MockTransport(lambda req: httpx.Response(200, json={"auth_mode": "none", "https": False}))
         r = await check(settings(tmp_path, port=port), server(), generate=False, port_transport=us)
         assert statuses(r)[f"The app is already running on port {port}"] == "ok"
     # Model server configured on the app's own port
