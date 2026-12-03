@@ -51,6 +51,11 @@ class Settings:
     # Where backups go (default: DATA_DIR/backups) and how many to keep.
     backup_dir_setting: str = ""
     backup_keep: int = 7
+    # OCR for scanned PDFs and images (needs Tesseract; see app/ocr.py).
+    ocr_mode: str = "auto"          # auto: use Tesseract if installed / off
+    ocr_languages: str = "eng"      # Tesseract language codes, e.g. "eng+deu"
+    ocr_tesseract: str = ""         # path to tesseract, if not on PATH
+    ocr_max_pages: int = 300
 
     @property
     def backup_dir(self) -> Path:
@@ -102,5 +107,9 @@ def load_settings(env_file: str | None = ".env") -> Settings:
         tls_hostnames=tuple(h.strip() for h in e("TLS_HOSTNAMES", "").split(",") if h.strip()),
         backup_dir_setting=e("BACKUP_DIR", ""),
         backup_keep=max(1, int(e("BACKUP_KEEP", "7"))),
+        ocr_mode="off" if e("OCR", "auto").strip().lower() in ("off", "0", "false", "no") else "auto",
+        ocr_languages=e("OCR_LANGUAGES", "eng").strip() or "eng",
+        ocr_tesseract=e("OCR_TESSERACT", "").strip(),
+        ocr_max_pages=max(1, int(e("OCR_MAX_PAGES", "300"))),
         hardware_profile=e("HARDWARE_PROFILE", ""),
     )

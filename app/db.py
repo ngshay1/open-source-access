@@ -241,6 +241,9 @@ class Database:
         )
         return [dict(r) for r in rows]
 
+    def all_documents(self) -> list[dict]:
+        return [dict(r) for r in self._exec("SELECT * FROM documents ORDER BY created_at")]
+
     def owned_documents(self, user_id: str) -> list[dict]:
         return [dict(r) for r in self._exec("SELECT * FROM documents WHERE user_id = ?", (user_id,))]
 

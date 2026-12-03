@@ -197,6 +197,46 @@ async def run_checks(s: Settings, transport: httpx.AsyncBaseTransport | None = N
     except OSError as exc:
         r.fail(f"Can't write to the data folder {s.data_dir}", str(exc))
 
+    # ---- OCR and documents
+    from . import ocr as ocr_mod
+
+    cfg = ocr_mod.config_from_settings(s.ocr_mode, s.ocr_languages, s.ocr_tesseract, s.ocr_max_pages)
+    if s.ocr_mode == "off":
+        r.info("OCR is turned off", "Scanned PDFs and images won't be read (OCR=off in .env).")
+    elif not cfg:
+        r.warn("OCR not installed: scanned PDFs and images can't be read",
+               "Install Tesseract: Ubuntu 'sudo apt install tesseract-ocr', Windows "
+               "https://github.com/UB-Mannheim/tesseract/wiki (or set OCR_TESSERACT to its path).")
+    else:
+        try:
+            have = ocr_mod.installed_languages(cfg)
+            missing = [lang for lang in s.ocr_languages.split("+") if lang not in have]
+            if missing:
+                r.warn(f"OCR language pack missing: {', '.join(missing)}",
+                       f"Installed: {', '.join(sorted(have)) or 'none'}. Ubuntu: sudo apt install "
+                       + " ".join(f"tesseract-ocr-{m}" for m in missing))
+            else:
+                r.ok(f"OCR ready ({ocr_mod.version(cfg)})", f"languages: {s.ocr_languages}")
+        except Exception as exc:  # e.g. a broken install
+            r.warn("OCR (Tesseract) is installed but doesn't run", str(exc))
+
+    db_file = s.data_dir / "app.db"
+    if db_file.is_file():
+        import sqlite3
+
+        with sqlite3.connect(db_file) as c:
+            try:
+                failed, old_model = c.execute(
+                    "SELECT SUM(status = 'error'), SUM(status = 'ready' AND IFNULL(embed_model, '') != ?) "
+                    "FROM documents", (s.embed_model,)).fetchone()
+            except sqlite3.Error:
+                failed = old_model = 0
+        failed, old_model = failed or 0, (old_model or 0) if s.embed_model else 0
+        if failed or old_model:
+            r.warn(f"{failed + old_model} document(s) would improve with re-indexing",
+                   f"{failed} failed, {old_model} without semantic search for {s.embed_model or 'the current model'}."
+                   "\nRe-index them from the Documents panel (or System, for admins).")
+
     # ---- backups
     from . import backup
 

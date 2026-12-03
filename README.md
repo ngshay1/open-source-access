@@ -279,11 +279,23 @@ Windows 11 is the simplest. On Linux, raise the GPU memory limit first. The
 2. Turn on **Use documents** above the chat and ask a question. The answer cites excerpts like
    [1] and [2], and the chips under the answer link to the source file. Faded chips were retrieved
    but not cited.
+3. **To search only some documents**, untick the others in the Documents panel. The header then shows
+   e.g. "(2 of 5)"; click it to change the choice. Your choice is remembered in this browser, and new
+   uploads are searched by default.
 
 How it works:
 
 - **Indexing:** text is extracted from each file (PDF pages, Word paragraphs, plain text) and split into
   sections of about 1,000 characters. Sections never span PDF pages, so citations point to the right page.
+- **Scanned PDFs and images (OCR):** with [Tesseract](https://github.com/tesseract-ocr/tesseract)
+  installed, PDF pages with no text of their own, and uploaded PNG/JPG/TIFF images, are read with OCR.
+  - To install it on Ubuntu: `sudo apt install tesseract-ocr`. On Windows, use the
+    [UB Mannheim installer](https://github.com/UB-Mannheim/tesseract/wiki). The app finds it
+    automatically.
+  - For other languages, set `OCR_LANGUAGES`, e.g. `eng+deu`, and install the matching language pack
+    (`tesseract-ocr-deu`).
+  - The document list shows which documents used OCR. `doctor` checks that Tesseract and the languages
+    are installed.
 - **Search:** each question runs two searches and merges the results.
   - Keyword search (SQLite FTS5) is best for names, product codes and exact phrases.
   - Semantic search with a local embedding model (`EMBED_MODEL`) finds the same meaning in different
@@ -291,10 +303,12 @@ How it works:
 - **Answering:** the top `RAG_TOP_K` sections go to the chat model with instructions to cite them and to say
   so when the answer isn't in the documents. Follow-up questions also search with the previous question.
 - **Without an embedding model**, documents are still indexed for keyword search. The document list shows
-  *keyword search only*. Re-upload a file after installing the embedding model to add semantic search.
-  Do the same after changing `EMBED_MODEL`.
+  *keyword search only*.
+- **Re-indexing:** after installing the embedding model, changing `EMBED_MODEL`, or installing OCR, the
+  Documents panel offers to **re-index** the documents that would improve. Admins also see this under
+  **System**. Each document also has its own **Re-index** link. No re-uploading is needed.
 
-Limits for now: scanned PDFs need OCR first (not built in), and old `.doc` files must be saved as `.docx`.
+Limits for now: old `.doc` files must be saved as `.docx`.
 Small models have short context windows, so keep `RAG_TOP_K × CHUNK_SIZE` modest. In Ollama, raise the
 window with the `num_ctx` model parameter if answers seem to ignore the excerpts.
 

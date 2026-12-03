@@ -1,17 +1,24 @@
 """Extract text from uploaded files and split it into chunks for search.
 
-Supported: PDF, Word (.docx), plain text, Markdown and CSV. Each extracted
-"page" keeps its page number (PDFs only) so answers can cite e.g. "page 4".
+Supported: PDF, Word (.docx), plain text, Markdown, CSV, and with OCR
+(Tesseract, see app/ocr.py) scanned PDF pages and images (PNG, JPG, TIFF).
+Each extracted "page" keeps its page number (PDFs only) so answers can cite
+e.g. "page 4".
 """
 
 from __future__ import annotations
 
 import re
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".markdown", ".csv"}
+from .ocr import IMAGE_EXTENSIONS, MIN_TEXT_CHARS, OcrConfig, OcrError, read_image, read_pdf_pages
+
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".markdown", ".csv", *IMAGE_EXTENSIONS}
+OCR_HELP = ("Install Tesseract to read it: Ubuntu 'sudo apt install tesseract-ocr', Windows "
+            "https://github.com/UB-Mannheim/tesseract/wiki - then re-index this document.")
 
 # Guard against "zip bombs": a .docx is a zip, refuse absurdly large XML inside.
 _MAX_DOCX_XML_BYTES = 100 * 1024 * 1024
@@ -25,10 +32,42 @@ class ParseError(ValueError):
 Page = tuple[int | None, str]  # (page number or None, text)
 
 
-def extract_text(path: Path, ext: str) -> list[Page]:
+@dataclass
+class Extracted:
+    pages: list[Page]
+    ocr_pages: int = 0        # pages read with OCR
+    unread_pages: int = 0     # pages that looked scanned but couldn't be OCR'd (no Tesseract)
+
+
+def extract_text(path: Path, ext: str, ocr: OcrConfig | None = None) -> list[Page]:
+    return extract(path, ext, ocr).pages
+
+
+def extract(path: Path, ext: str, ocr: OcrConfig | None = None) -> Extracted:
     ext = ext.lower()
+    result = Extracted([])
     if ext == ".pdf":
         pages = _pdf(path)
+        scanned = [n for n, t in pages if len(re.sub(r"\s", "", t)) < MIN_TEXT_CHARS]
+        if scanned and ocr:
+            try:
+                read = read_pdf_pages(ocr, path, scanned)
+            except OcrError as exc:
+                raise ParseError(f"Text recognition (OCR) failed: {exc}") from exc
+            # A page with a little real text (e.g. a title page) keeps it unless OCR found more.
+            pages = [(n, read[n] if len(read.get(n, "").strip()) > len(t.strip()) else t) for n, t in pages]
+            result.ocr_pages = len(read)
+            result.unread_pages = len(scanned) - len(read)  # beyond OCR_MAX_PAGES
+        else:
+            result.unread_pages = len(scanned)
+    elif ext in IMAGE_EXTENSIONS:
+        if not ocr:
+            raise ParseError("Reading text from images needs OCR. " + OCR_HELP)
+        try:
+            pages = [(None, read_image(ocr, path))]
+        except OcrError as exc:
+            raise ParseError(f"Text recognition (OCR) failed: {exc}") from exc
+        result.ocr_pages = 1
     elif ext == ".docx":
         pages = [(None, _docx(path))]
     elif ext in SUPPORTED_EXTENSIONS:
@@ -36,11 +75,12 @@ def extract_text(path: Path, ext: str) -> list[Page]:
     else:
         raise ParseError(f"Unsupported file type: {ext}")
     pages = [(n, _clean(t)) for n, t in pages]
-    pages = [(n, t) for n, t in pages if t]
-    if not pages:
-        hint = " It may be a scanned PDF; OCR isn't supported yet." if ext == ".pdf" else ""
-        raise ParseError("No text could be extracted from this file." + hint)
-    return pages
+    result.pages = [(n, t) for n, t in pages if t]
+    if not result.pages:
+        if ext == ".pdf" and not ocr:
+            raise ParseError("No text found: this looks like a scanned PDF. " + OCR_HELP)
+        raise ParseError("No text could be found in this file.")
+    return result
 
 
 def _pdf(path: Path) -> list[Page]:

@@ -5,3 +5,4 @@ python-multipart>=0.0.9
 pypdf>=4.0
 numpy>=1.26
 cryptography>=42
+pypdfium2>=5.15
