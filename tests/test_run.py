@@ -35,7 +35,7 @@ def wait_healthy(port, timeout=60):
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=5) as r:
                 return r.status == 200
         except OSError:
             time.sleep(0.2)
@@ -58,7 +58,7 @@ def run_without_console(tmp_path, extra_env=None):
 def test_no_console_logs_to_data_dir(tmp_path):
     run_without_console(tmp_path)
     log = (tmp_path / "data" / "server.log").read_text()
-    assert "Uvicorn running" in log and "GET /api/health" in log
+    assert "Uvicorn running" in log and "GET /api/config" in log
 
 
 def test_log_file_setting(tmp_path):

@@ -143,8 +143,8 @@ async def _check_port(s: Settings, r: Report, transport) -> None:
     try:
         # Only asks "is this our app?" on this PC, so certificate checks aren't needed here.
         async with httpx.AsyncClient(timeout=3, transport=transport, verify=False, trust_env=False) as c:
-            body = (await c.get(f"{scheme}://{check}:{s.port}/api/health")).json()
-        if "queued_requests" in body:
+            body = (await c.get(f"{scheme}://{check}:{s.port}/api/config")).json()
+        if "auth_mode" in body:
             r.ok(f"The app is already running on port {s.port}")
             return
     except (httpx.HTTPError, ValueError):
